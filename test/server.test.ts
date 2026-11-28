@@ -4740,6 +4740,13 @@ async function letGo(h: Harness, id: number, topic = 'deploys'): Promise<void> {
   assert.equal(h.pushed.length, before, `message ${id} is let go`);
 }
 
+async function heldMention(h: Harness, id: number): Promise<void> {
+  h.policy.rejectPushes.add(String(id));
+  h.adapter.emit!(streamMsg(id, { mentioned: true, text: '@bot earlier' }));
+  await until(() => h.delivery.heldIds('zulip:general').includes(id), `the refused mention ${id} is held`);
+  await h.server.quiet();
+}
+
 async function answeredIn(h: Harness, id: number, topic: string): Promise<void> {
   h.adapter.emit!(streamMsg(id, { mentioned: true, text: '@bot hi', threadId: topic, metadata: { topic, mentioned: true, isDM: false } }));
   await until(() => h.pushed.some((p) => originOf(p).messageId === String(id)), `the mention ${id}`);
@@ -4763,12 +4770,13 @@ function pushedText(p: PushEventParams): string {
 test('on a closed channel, an edit that newly addresses the bot in a message the host never got pushes the message itself', async () => {
   const h = await closedGeneral();
   try {
+    await heldMention(h, 19);
     await letGo(h, 20);
     const watermark = h.delivery.watermark('zulip:general');
     h.adapter.change!(addsMention(20));
-    await until(() => h.pushed.length === 1, 'the edit');
+    await until(() => h.pushed.length === 2, 'the edit');
     await h.server.quiet();
-    const push = h.pushed[0];
+    const push = h.pushed[1];
     assert.deepEqual(push.tags, ['chat:mention', 'chat:from-human']);
     assert.equal(originOf(push).messageId, '20');
     assert.equal('change' in originOf(push), false);
@@ -4778,7 +4786,7 @@ test('on a closed channel, an edit that newly addresses the bot in a message the
     assert.equal(push.timestamp, new Date(1_700_000_060_000).toISOString());
     assert.equal(pushedText(push), '[T id=20] [#general > deploys] Ann (mention): ship it @Bot (edited)');
     assert.equal(h.delivery.watermark('zulip:general'), watermark, 'no watermark moves');
-    assert.deepEqual(h.delivery.heldIds('zulip:general'), [], 'no id is held');
+    assert.deepEqual(h.delivery.heldIds('zulip:general'), [19], 'no id is held or released');
   } finally { await h.close(); }
 });
 
@@ -4798,13 +4806,15 @@ test('a refused push of a message that an edit newly addresses the bot in notes 
   const h = await closedGeneral();
   try {
     await answeredIn(h, 15, 'earlier');
+    await heldMention(h, 19);
     await letGo(h, 20);
     h.policy.rejectPushes.add('20');
     h.adapter.change!(addsMention(20));
-    await until(() => h.pushed.length === 2, 'the edit');
+    await until(() => h.pushed.length === 3, 'the edit');
     await h.server.quiet();
+    assert.equal(originOf(h.pushed[2]).messageId, '20', 'the refused push is the message');
     assert.equal(await publishTopic(h), 'earlier', 'a refused push notes no topic');
-    assert.deepEqual(h.delivery.heldIds('zulip:general'), [], 'and holds no id');
+    assert.deepEqual(h.delivery.heldIds('zulip:general'), [19], 'and holds or releases no id');
     assert.equal(h.delivery.watermark('zulip:general'), 15);
   } finally { await h.close(); }
 });
@@ -4812,9 +4822,7 @@ test('a refused push of a message that an edit newly addresses the bot in notes 
 test('an edit that newly addresses the bot in a held message goes as an [edited] line', async () => {
   const h = await closedGeneral();
   try {
-    h.policy.rejectPushes.add('13');
-    h.adapter.emit!(streamMsg(13, { mentioned: true, text: '@bot ship it' }));
-    await until(() => h.delivery.heldIds('zulip:general').includes(13), 'the refused mention is held');
+    await heldMention(h, 13);
     h.adapter.change!(addsMention(13, { mentioned: false, content: 'ship it', previousContent: '@bot ship it', previouslyMentioned: true }));
     await h.server.quiet();
     assert.equal(h.pushed.length, 1, 'the edit that takes the mention out goes nowhere');
@@ -4829,13 +4837,25 @@ test('an edit that newly addresses the bot in a held message goes as an [edited]
 test('an edit that newly addresses the bot goes as an [edited] line when the adapter says the message addressed it before, or does not remember the message', async () => {
   const h = await closedGeneral();
   try {
-    for (const id of [21, 22, 23]) await letGo(h, id);
+    for (const id of [21, 22, 23, 24]) await letGo(h, id);
     h.adapter.change!(addsMention(21, { previouslyMentioned: true }));
     h.adapter.change!(addsMention(22, { previouslyMentioned: null, previouslyReplyToSelf: null }));
     h.adapter.change!(addsMention(23, { previouslyReplyToSelf: true }));
-    await until(() => h.pushed.length === 3, 'the three edits');
-    assert.deepEqual(h.pushed.map((p) => String(originOf(p).messageId).split(':').slice(0, 2).join(':')), ['edit:21', 'edit:22', 'edit:23']);
+    h.adapter.change!(addsMention(24, { previouslyReplyToSelf: null }));
+    await until(() => h.pushed.length === 4, 'the four edits');
+    assert.deepEqual(h.pushed.map((p) => String(originOf(p).messageId).split(':').slice(0, 2).join(':')), ['edit:21', 'edit:22', 'edit:23', 'edit:24']);
     for (const p of h.pushed) assert.deepEqual(p.tags, ['chat:edited', 'chat:mention']);
+  } finally { await h.close(); }
+});
+
+test('an edit that newly addresses the bot is pushed as the message from an adapter that has no quote replies', async () => {
+  const h = await closedGeneral();
+  try {
+    await letGo(h, 20);
+    const { previouslyReplyToSelf: _absent, ...edit } = addsMention(20);
+    h.adapter.change!(edit);
+    await until(() => h.pushed.length === 1, 'the edit');
+    assert.equal(originOf(h.pushed[0]).messageId, '20');
   } finally { await h.close(); }
 });
 
@@ -4886,8 +4906,7 @@ test('a message that another user\'s edit newly addresses the bot in is pushed n
 test('an edit that newly addresses the bot in the bot\'s own message goes as an [edited] line', async () => {
   const h = await closedGeneral();
   try {
-    await letGo(h, 30);
-    h.adapter.change!(addsMention(30, { onOwnMessage: true }));
+    h.adapter.change!(addsMention(30, { onOwnMessage: true, authorId: '100', authorName: 'Bot', authorEmail: 'reader-bot@example.invalid', actorId: '9' }));
     await until(() => h.pushed.length === 1, 'the edit');
     assert.match(String(originOf(h.pushed[0]).messageId), /^edit:30:/);
   } finally { await h.close(); }
@@ -4898,7 +4917,7 @@ test('after an edit newly addresses the bot in a message, the next edit of it go
   try {
     await letGo(h, 31);
     h.adapter.change!(addsMention(31));
-    h.adapter.change!(addsMention(31, { content: 'ship it today @Bot', previousContent: 'ship it @Bot', previouslyMentioned: true, timestamp: new Date(1_700_000_070_000) }));
+    h.adapter.change!(addsMention(31, { content: 'ship it today @Bot', previousContent: 'ship it @Bot', previouslyMentioned: true }));
     await until(() => h.pushed.length === 2, 'both edits');
     assert.deepEqual(h.pushed.map((p) => String(originOf(p).messageId).replace(/:.*$/, '')), ['31', 'edit']);
     assert.notEqual(h.pushed[0].eventId, h.pushed[1].eventId);

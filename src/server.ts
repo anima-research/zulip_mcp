@@ -2388,7 +2388,7 @@ export class ZulipMcplServer {
 
   private addressesUnseenMessage(ev: MessageChangeEvent): boolean {
     if (ev.kind !== 'edit' || ev.isDM || ev.leftChannel || ev.onOwnMessage) return false;
-    if (ev.previouslyMentioned !== false || ev.previouslyReplyToSelf === true) return false;
+    if (ev.previouslyMentioned !== false || ev.previouslyReplyToSelf === true || ev.previouslyReplyToSelf === null) return false;
     const id = Number(ev.messageId);
     return Number.isFinite(id) && !this.recordsShowOffered(ev.key, [id]);
   }
