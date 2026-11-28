@@ -345,8 +345,8 @@ when all of these hold:
 - the edit makes the message mention the bot, or quote-reply to it;
 - the adapter remembers the message, and it didn't address the bot before
   the edit;
-- the id is above the highest id the host accepted in that stream, and isn't
-  held.
+- the id is above the highest id that the records show as accepted in that
+  stream, and isn't held. A push of this kind isn't recorded as accepted.
 
 When the adapter has no record of the message from before the edit, the edit
 goes as a line. The push has the message's own id and its current text. The
