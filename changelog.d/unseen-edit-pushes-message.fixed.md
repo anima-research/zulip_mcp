@@ -8,9 +8,9 @@
   showed no such message. When the host accepts the push, the message's
   topic becomes the topic of a plain answer. A message with a higher id
   keeps the topic if it set it first. The push moves no watermark, so a
-  later catch-up can offer the message again. On Zulip 12.4, a bot that
-  isn't subscribed to the stream gets no such edit, so there nothing
-  comes. Some edits still come as an `[edited]` line. These are edits:
+  later catch-up can offer the message again. On Zulip 12.4, when the bot
+  isn't subscribed to the stream, nothing comes. Some edits still come as
+  an `[edited]` line. These are edits:
   - of a message that the records show as accepted or held;
   - of a message that the adapter doesn't remember;
   - of the bot's own message;

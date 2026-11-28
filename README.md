@@ -353,15 +353,15 @@ text ends with "(edited)". Any `[moved from topic …]` or `[by user …]` note
 follows, as on a line. Its tags are the addressing tag, `chat:mention` or
 `chat:reply`. When the edit names the author's email, the tags also give the
 sender's kind, `chat:from-human` or `chat:from-bot`. The push has no
-attachment. Its time is the edit's time, and its event id is
+attachment, and so no `chat:has-image` or `chat:has-file`, and no
+`zulip:wildcard-mention`. Its time is the edit's time, and its event id is
 `zulip_edit_<id>_<stamp>`. It has no `chat:edited` and no `change`.
 
 When the host accepts the push, the message's topic becomes the topic of a
 plain answer. A message with a higher id keeps the topic if it set it first.
 The push changes no delivery record: no watermark moves, and no id is held.
-So a later catch-up can offer the message again. On Zulip 12.4, such an edit
-doesn't reach the server when the bot isn't subscribed to the stream. There
-the host gets neither the message nor a line.
+So a later catch-up can offer the message again. On Zulip 12.4, when the bot
+isn't subscribed to the stream, the host gets neither the message nor a line.
 
 ## Channels
 
