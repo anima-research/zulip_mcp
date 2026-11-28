@@ -296,7 +296,22 @@ one line in the shared shape, carrying the message's own id:
 
 On a closed channel only an addressed change is pushed — the mention the
 agent is about to answer was rewritten or deleted, a quote reply changed,
-or a DM it is reading changed — the same rule as for messages. On an open
+or a DM it is reading changed — the same rule as for messages. One edit
+on a closed channel goes as the message itself, and not as a line. That is
+an edit that makes a stream message newly mention the bot or newly
+quote-reply to it, when the message isn't the bot's own and stays in its
+stream, the adapter remembers that the message did neither before, and the
+message's id is above what the host accepted in that stream and isn't held.
+The push carries the message's own id; its text as it now reads, then
+"(edited)", then the `[moved from topic …]` and `[by user …]` notes that a
+line would carry; the tags of a message (`chat:mention` or `chat:reply`,
+and `chat:from-human` or `chat:from-bot` when the edit names the author's
+email); the edit's time; and the event id `zulip_edit_<id>_<stamp>`. It
+carries no `chat:edited` and no `change`, so a
+`"tagsNone": ["chat:edited"]` policy doesn't keep it out. When the host
+accepts it, it sets the topic a plain answer goes to, as an accepted pushed
+mention does. It moves no watermark and holds no id, so a later catch-up
+can offer the message again. On an open
 channel, a change goes when its message is at or below the channel's
 watermark or held, when the change addresses the agent, or when the
 message is the bot's own. A change to any other message is dropped, unless
