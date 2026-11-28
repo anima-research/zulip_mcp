@@ -302,6 +302,8 @@ an edit that makes a stream message newly mention the bot or newly
 quote-reply to it, when the message isn't the bot's own and stays in its
 stream, the adapter remembers that the message did neither before, and the
 message's id is above what the host accepted in that stream and isn't held.
+Zulip sends a bot that isn't subscribed to the stream no event for an edit
+that adds its mention, so there neither the message nor a line comes.
 The push carries the message's own id; its text as it now reads, then
 "(edited)", then the `[moved from topic …]` and `[by user …]` notes that a
 line would carry; the tags of a message (`chat:mention` or `chat:reply`,

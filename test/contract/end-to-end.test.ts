@@ -14,7 +14,7 @@ import {
   type PushEventParams,
 } from '@animalabs/mcpl-core';
 import { contractEnv } from './env.ts';
-import { apis, newStream, until } from './zulip.ts';
+import { apis, newStream, uniqueName, until } from './zulip.ts';
 
 const env = contractEnv();
 const { user, bot } = apis(env);
@@ -188,6 +188,37 @@ test('end to end: on a closed channel, after the bot\'s own move_messages rename
     assert.equal(published.delivered, true);
     assert.equal((await user.message(published.messageId!)).subject, 'after', 'the answer follows the bot\'s own rename');
     assert.deepEqual(pushed.filter((p) => String(p.origin.messageId).startsWith('move:')).map((p) => p.origin.messageId), [], 'no moved line for the bot\'s own move');
+  } finally {
+    await stop();
+  }
+});
+
+test('end to end: on a closed channel, an edit that adds the bot\'s mention to a plain message reaches the host as the message itself when the bot is subscribed, and Zulip sends nothing for it when the bot isn\'t', async () => {
+  const subscribed = await newStream(env, 'e2e-mention-added');
+  const unsubscribed = uniqueName('e2e-mention-added-unsubscribed');
+  await user.ok('POST', 'users/me/subscriptions', { subscriptions: [{ name: unsubscribed }], principals: [await user.myId()] });
+  const botName = (await bot.ok('GET', 'users/me')).full_name as string;
+  const { host, pushed, stop } = await serve();
+  const idOf = (p: PushEventParams) => String((p.origin as { messageId?: unknown }).messageId);
+  const about = (id: number) => pushed.filter((p) => idOf(p) === String(id) || idOf(p).startsWith(`edit:${id}:`));
+  try {
+    await registered(host, `zulip:${subscribed}`);
+    await registered(host, `zulip:${unsubscribed}`);
+
+    const plain = await user.ok('POST', 'messages', { type: 'stream', to: subscribed, topic: 'deploys', content: 'ship it' });
+    await user.ok('PATCH', `messages/${plain.id}`, { content: `@**${botName}** ship it` });
+    const edit = await until(() => about(plain.id)[0], `the edit of ${plain.id} pushed to the host`);
+    assert.equal(idOf(edit), String(plain.id), 'the message itself, and not a line about it');
+    assert.deepEqual(edit.tags, ['chat:mention', 'chat:from-human']);
+    assert.match(edit.eventId, new RegExp(`^zulip_edit_${plain.id}_`));
+    assert.equal('change' in (edit.origin as object), false);
+    assert.match((edit.payload.content[0] as { text: string }).text, /ship it \(edited\)$/);
+
+    const unseen = await user.ok('POST', 'messages', { type: 'stream', to: unsubscribed, topic: 'deploys', content: 'ship it' });
+    await user.ok('PATCH', `messages/${unseen.id}`, { content: `@**${botName}** ship it` });
+    const later = await user.ok('POST', 'messages', { type: 'stream', to: unsubscribed, topic: 'deploys', content: `@**${botName}** still there?` });
+    await until(() => pushed.find((p) => idOf(p) === String(later.id)), `the later mention ${later.id} pushed to the host`);
+    assert.deepEqual(about(unseen.id), [], 'a bot that isn\'t subscribed gets no event for an edit that adds its mention');
   } finally {
     await stop();
   }
