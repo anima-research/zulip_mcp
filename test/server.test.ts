@@ -4712,6 +4712,226 @@ test('an edit, move or deletion is as visible as its message: open channels see 
   await h.close();
 });
 
+type FakeChange = Parameters<NonNullable<FakeAdapter['change']>>[0];
+
+function addsMention(id: number, over: Partial<FakeChange> = {}): FakeChange {
+  return {
+    kind: 'edit', channelId: 'zulip:general', messageId: String(id), messageIds: [String(id)],
+    authorId: '9', authorName: 'Ann', authorEmail: 'ann@example.com', actorId: '9',
+    topic: 'deploys', previousTopic: null, movedToChannelId: null, leftChannel: false, byBot: false,
+    content: 'ship it @Bot', previousContent: 'ship it',
+    mentioned: true, replyToSelf: false, previouslyMentioned: false, previouslyReplyToSelf: false,
+    vanished: false, isDM: false, onOwnMessage: false, timestamp: new Date(1_700_000_060_000),
+    ...over,
+  };
+}
+
+async function closedGeneral(opts: HarnessOptions = {}): Promise<Harness> {
+  const h = harness(opts);
+  await initialize(h, true);
+  await settled(h);
+  return h;
+}
+
+async function letGo(h: Harness, id: number, topic = 'deploys'): Promise<void> {
+  const before = h.pushed.length;
+  h.adapter.emit!(streamMsg(id, { text: 'ship it', threadId: topic, metadata: { topic, mentioned: false, isDM: false } }));
+  await h.server.quiet();
+  assert.equal(h.pushed.length, before, `message ${id} is let go`);
+}
+
+async function answeredIn(h: Harness, id: number, topic: string): Promise<void> {
+  h.adapter.emit!(streamMsg(id, { mentioned: true, text: '@bot hi', threadId: topic, metadata: { topic, mentioned: true, isDM: false } }));
+  await until(() => h.pushed.some((p) => originOf(p).messageId === String(id)), `the mention ${id}`);
+  await h.server.quiet();
+}
+
+async function publishTopic(h: Harness): Promise<string | undefined> {
+  await h.host.sendRequest(method.CHANNELS_PUBLISH, { conversationId: 'c', channelId: 'zulip:general', content: [{ type: 'text', text: 'on it' }] });
+  const last = h.adapter.published[h.adapter.published.length - 1];
+  return (last.hints?.metadata as { topic?: string } | undefined)?.topic;
+}
+
+function originOf(p: PushEventParams): Record<string, unknown> {
+  return p.origin as Record<string, unknown>;
+}
+
+function pushedText(p: PushEventParams): string {
+  return (p.payload.content[0] as TextContent).text;
+}
+
+test('on a closed channel, an edit that newly addresses the bot in a message the host never got pushes the message itself', async () => {
+  const h = await closedGeneral();
+  try {
+    await letGo(h, 20);
+    const watermark = h.delivery.watermark('zulip:general');
+    h.adapter.change!(addsMention(20));
+    await until(() => h.pushed.length === 1, 'the edit');
+    await h.server.quiet();
+    const push = h.pushed[0];
+    assert.deepEqual(push.tags, ['chat:mention', 'chat:from-human']);
+    assert.equal(originOf(push).messageId, '20');
+    assert.equal('change' in originOf(push), false);
+    assert.equal('targetMessageId' in originOf(push), false);
+    assert.equal(originOf(push).topic, 'deploys');
+    assert.match(push.eventId, /^zulip_edit_20_1700000060000\.\d+$/);
+    assert.equal(push.timestamp, new Date(1_700_000_060_000).toISOString());
+    assert.equal(pushedText(push), '[T id=20] [#general > deploys] Ann (mention): ship it @Bot (edited)');
+    assert.equal(h.delivery.watermark('zulip:general'), watermark, 'no watermark moves');
+    assert.deepEqual(h.delivery.heldIds('zulip:general'), [], 'no id is held');
+  } finally { await h.close(); }
+});
+
+test('once the host accepts the message that an edit newly addresses the bot in, a plain answer goes to its topic', async () => {
+  const h = await closedGeneral();
+  try {
+    await answeredIn(h, 15, 'earlier');
+    await letGo(h, 20);
+    h.adapter.change!(addsMention(20));
+    await until(() => h.pushed.length === 2, 'the edit');
+    await h.server.quiet();
+    assert.equal(await publishTopic(h), 'deploys');
+  } finally { await h.close(); }
+});
+
+test('a refused push of a message that an edit newly addresses the bot in notes no topic and holds no id', async () => {
+  const h = await closedGeneral();
+  try {
+    await answeredIn(h, 15, 'earlier');
+    await letGo(h, 20);
+    h.policy.rejectPushes.add('20');
+    h.adapter.change!(addsMention(20));
+    await until(() => h.pushed.length === 2, 'the edit');
+    await h.server.quiet();
+    assert.equal(await publishTopic(h), 'earlier', 'a refused push notes no topic');
+    assert.deepEqual(h.delivery.heldIds('zulip:general'), [], 'and holds no id');
+    assert.equal(h.delivery.watermark('zulip:general'), 15);
+  } finally { await h.close(); }
+});
+
+test('an edit that newly addresses the bot in a held message goes as an [edited] line', async () => {
+  const h = await closedGeneral();
+  try {
+    h.policy.rejectPushes.add('13');
+    h.adapter.emit!(streamMsg(13, { mentioned: true, text: '@bot ship it' }));
+    await until(() => h.delivery.heldIds('zulip:general').includes(13), 'the refused mention is held');
+    h.adapter.change!(addsMention(13, { mentioned: false, content: 'ship it', previousContent: '@bot ship it', previouslyMentioned: true }));
+    await h.server.quiet();
+    assert.equal(h.pushed.length, 1, 'the edit that takes the mention out goes nowhere');
+    assert.deepEqual(h.delivery.heldIds('zulip:general'), [13], 'and the mention is still held');
+    h.adapter.change!(addsMention(13, { timestamp: new Date(1_700_000_070_000) }));
+    await until(() => h.pushed.length === 2, 'the edit that puts it back');
+    assert.deepEqual(h.pushed[1].tags, ['chat:edited', 'chat:mention']);
+    assert.match(String(originOf(h.pushed[1]).messageId), /^edit:13:/);
+  } finally { await h.close(); }
+});
+
+test('an edit that newly addresses the bot goes as an [edited] line when the adapter says the message addressed it before, or does not remember the message', async () => {
+  const h = await closedGeneral();
+  try {
+    for (const id of [21, 22, 23]) await letGo(h, id);
+    h.adapter.change!(addsMention(21, { previouslyMentioned: true }));
+    h.adapter.change!(addsMention(22, { previouslyMentioned: null, previouslyReplyToSelf: null }));
+    h.adapter.change!(addsMention(23, { previouslyReplyToSelf: true }));
+    await until(() => h.pushed.length === 3, 'the three edits');
+    assert.deepEqual(h.pushed.map((p) => String(originOf(p).messageId).split(':').slice(0, 2).join(':')), ['edit:21', 'edit:22', 'edit:23']);
+    for (const p of h.pushed) assert.deepEqual(p.tags, ['chat:edited', 'chat:mention']);
+  } finally { await h.close(); }
+});
+
+test('a quote reply that an edit newly addresses the bot with is pushed as a reply, and the sender kind comes from the author\'s email when the edit names one', async () => {
+  const h = await closedGeneral();
+  try {
+    for (const id of [24, 25, 26]) await letGo(h, id);
+    h.adapter.change!(addsMention(24, { mentioned: false, replyToSelf: true, content: 'ship it, as you said' }));
+    await until(() => h.pushed.length === 1, 'the quote reply');
+    h.adapter.change!(addsMention(25, { authorEmail: 'deploy-bot@example.com', authorName: 'Deploy' }));
+    await until(() => h.pushed.length === 2, "a bot's message");
+    h.adapter.change!(addsMention(26, { authorEmail: null }));
+    await until(() => h.pushed.length === 3, 'an author with no email');
+    assert.deepEqual(h.pushed.map((p) => p.tags), [['chat:reply', 'chat:from-human'], ['chat:mention', 'chat:from-bot'], ['chat:mention']]);
+    assert.deepEqual(h.pushed.map((p) => originOf(p).messageId), ['24', '25', '26']);
+    assert.equal(pushedText(h.pushed[0]), '[T id=24] [#general > deploys] Ann: ship it, as you said (edited)');
+    assert.equal(originOf(h.pushed[0]).isReplyToBot, true);
+    assert.equal(originOf(h.pushed[0]).isExplicitMention, false);
+  } finally { await h.close(); }
+});
+
+test('an edit that newly addresses the bot and moves the message to another topic pushes it under the new topic, and one that moves it to another stream goes as an [edited] line', async () => {
+  const h = await closedGeneral();
+  try {
+    for (const id of [27, 28]) await letGo(h, id);
+    h.adapter.change!(addsMention(27, { previousTopic: 'deploys', topic: 'releases' }));
+    await until(() => h.pushed.length === 1, 'the edit with a topic move');
+    assert.equal(originOf(h.pushed[0]).messageId, '27');
+    assert.equal(originOf(h.pushed[0]).topic, 'releases');
+    assert.equal(pushedText(h.pushed[0]), '[T id=27] [#general > releases] Ann (mention): ship it @Bot (edited) [moved from topic "deploys"]');
+    h.adapter.change!(addsMention(28, { leftChannel: true }));
+    await until(() => h.pushed.length === 2, 'the edit with a move to another stream');
+    assert.match(String(originOf(h.pushed[1]).messageId), /^edit:28:/);
+  } finally { await h.close(); }
+});
+
+test('a message that another user\'s edit newly addresses the bot in is pushed naming that user', async () => {
+  const h = await closedGeneral();
+  try {
+    await letGo(h, 29);
+    h.adapter.change!(addsMention(29, { actorId: '12' }));
+    await until(() => h.pushed.length === 1, 'the edit');
+    assert.equal(originOf(h.pushed[0]).messageId, '29');
+    assert.equal(pushedText(h.pushed[0]), '[T id=29] [#general > deploys] Ann (mention): ship it @Bot (edited) [by user 12]');
+  } finally { await h.close(); }
+});
+
+test('an edit that newly addresses the bot in the bot\'s own message goes as an [edited] line', async () => {
+  const h = await closedGeneral();
+  try {
+    await letGo(h, 30);
+    h.adapter.change!(addsMention(30, { onOwnMessage: true }));
+    await until(() => h.pushed.length === 1, 'the edit');
+    assert.match(String(originOf(h.pushed[0]).messageId), /^edit:30:/);
+  } finally { await h.close(); }
+});
+
+test('after an edit newly addresses the bot in a message, the next edit of it goes as an [edited] line', async () => {
+  const h = await closedGeneral();
+  try {
+    await letGo(h, 31);
+    h.adapter.change!(addsMention(31));
+    h.adapter.change!(addsMention(31, { content: 'ship it today @Bot', previousContent: 'ship it @Bot', previouslyMentioned: true, timestamp: new Date(1_700_000_070_000) }));
+    await until(() => h.pushed.length === 2, 'both edits');
+    assert.deepEqual(h.pushed.map((p) => String(originOf(p).messageId).replace(/:.*$/, '')), ['31', 'edit']);
+    assert.notEqual(h.pushed[0].eventId, h.pushed[1].eventId);
+    assert.equal(pushedText(h.pushed[1]), '[edited] [T id=31] [#general > deploys] Ann (mention): ship it today @Bot');
+  } finally { await h.close(); }
+});
+
+test('with attribution off, a message that an edit newly addresses the bot in is pushed with no head', async () => {
+  const h = await closedGeneral({ attributeDelivery: false });
+  try {
+    await letGo(h, 20);
+    h.adapter.change!(addsMention(20));
+    await until(() => h.pushed.length === 1, 'the edit');
+    assert.equal(pushedText(h.pushed[0]), 'ship it @Bot (edited)');
+    assert.equal(originOf(h.pushed[0]).attributed, undefined);
+  } finally { await h.close(); }
+});
+
+test('two messages that edits newly address the bot in, edited in the other order of their ids, are both pushed, and a plain answer follows the higher id', async () => {
+  const h = await closedGeneral();
+  try {
+    await letGo(h, 32, 'alpha');
+    await letGo(h, 33, 'beta');
+    h.adapter.change!(addsMention(33, { topic: 'beta' }));
+    await until(() => h.pushed.length === 1, 'the edit of the later message');
+    h.adapter.change!(addsMention(32, { topic: 'alpha' }));
+    await until(() => h.pushed.length === 2, 'the edit of the earlier message');
+    await h.server.quiet();
+    assert.deepEqual(h.pushed.map((p) => originOf(p).messageId), ['33', '32']);
+    assert.equal(await publishTopic(h), 'beta', 'the newest message wins');
+  } finally { await h.close(); }
+});
+
 test('an edit from a stream the bot joined after startup registers the channel too (#20)', async () => {
   const h = harness();
   await initialize(h, true);
