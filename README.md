@@ -335,9 +335,10 @@ takes (a deleted id can no longer be fetched). History and backscroll
 render `(edited)` and `(moved)` trailers with `metadata.editedAt` /
 `movedAt`.
 
-Sometimes an edit makes a message newly address the bot, and the host never
-got the message. On a closed channel, the server then pushes the message
-itself, and not a line about it. It does so when all of these hold:
+Sometimes an edit makes a message newly address the bot, and the server's
+records show no sign that the host got the message. On a closed channel, the
+server then pushes the message itself, and not a line about it. It does so
+when all of these hold:
 
 - the edit is of a stream message by another user, and the message stays in
   its stream;
