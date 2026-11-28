@@ -296,24 +296,7 @@ one line in the shared shape, carrying the message's own id:
 
 On a closed channel only an addressed change is pushed — the mention the
 agent is about to answer was rewritten or deleted, a quote reply changed,
-or a DM it is reading changed — the same rule as for messages. One edit
-on a closed channel goes as the message itself, and not as a line. That is
-an edit that makes a stream message newly mention the bot or newly
-quote-reply to it, when the message isn't the bot's own and stays in its
-stream, the adapter remembers that the message did neither before, and the
-message's id is above what the host accepted in that stream and isn't held.
-Zulip sends a bot that isn't subscribed to the stream no event for an edit
-that adds its mention, so there neither the message nor a line comes.
-The push carries the message's own id; its text as it now reads, then
-"(edited)", then the `[moved from topic …]` and `[by user …]` notes that a
-line would carry; the tags of a message (`chat:mention` or `chat:reply`,
-and `chat:from-human` or `chat:from-bot` when the edit names the author's
-email); the edit's time; and the event id `zulip_edit_<id>_<stamp>`. It
-carries no `chat:edited` and no `change`, so a
-`"tagsNone": ["chat:edited"]` policy doesn't keep it out. When the host
-accepts it, it sets the topic a plain answer goes to, as an accepted pushed
-mention does. It moves no watermark and holds no id, so a later catch-up
-can offer the message again. On an open
+or a DM it is reading changed — the same rule as for messages. On an open
 channel, a change goes when its message is at or below the channel's
 watermark or held, when the change addresses the agent, or when the
 message is the bot's own. A change to any other message is dropped, unless
@@ -337,12 +320,14 @@ reply to the bot (including after an edit), `chat:dm` for a DM, else
 it would wake on the message, and a debounced ambient policy debounces
 ambient edits. An unconditional per-channel policy wakes on every change;
 add `"tagsNone": ["chat:edited", "chat:deleted"]` to it if that is unwanted.
+That doesn't keep out the message that a newly addressing edit pushes
+(below), since it is a message.
 `metadata` carries `change`, `targetMessageId(s)`, `previousContent`,
 `previousTopic`, `movedToChannelId`, `actorId`, `mentioned` and
 `previouslyMentioned`, plus `replyToSelf` and `previouslyReplyToSelf` for
 quote addressing (previous verdicts are absent when only the post-change
-state could be read). A change line never sets `threadId`. Of the changes,
-only a move of the message a plain answer follows, to another topic in its
+state could be read). A change line never sets `threadId`. Of the change
+lines, only a move of the message a plain answer follows, to another topic in its
 stream, moves reply routing: a moderator archiving an older message does not
 retarget the reply the agent is composing. A move into a stream the bot cannot see
 arrives from Zulip as a deletion and is reported as "no longer visible". Synthetic ids (`edit:77:…`) never advance the
@@ -350,6 +335,26 @@ delivery watermark; the message's own id in the line is what `fetch_around`
 takes (a deleted id can no longer be fetched). History and backscroll
 render `(edited)` and `(moved)` trailers with `metadata.editedAt` /
 `movedAt`.
+
+An edit on a closed channel that makes a stream message newly mention the
+bot, or newly quote-reply to it, goes as the message itself, and not as a
+line, when the server's records don't show that the host has the message.
+That is when the message isn't the bot's own and stays in its stream, the
+adapter remembers that the message did neither before (an edit it has no
+earlier state for goes as a line), and the message's id is above what the
+host accepted in that stream and isn't held. The push carries the message's
+own id; its text as it now reads, then "(edited)", then the
+`[moved from topic …]` and `[by user …]` notes that a line would carry; the
+addressing tag (`chat:mention` or `chat:reply`) and the sender's kind
+(`chat:from-human` or `chat:from-bot`, when the edit names the author's
+email), and no attachment; the edit's time; and the event id
+`zulip_edit_<id>_<stamp>`. It carries no `chat:edited` and no `change`. When
+the host accepts it, it sets the topic a plain answer goes to, as an
+accepted pushed mention does, unless a message with a higher id there set
+it first. It moves no watermark and holds no id, so a later catch-up can offer
+the message again. On Zulip 12.4, such an edit doesn't reach the server when
+the bot isn't subscribed to the stream, so there the host gets neither the
+message nor a line.
 
 ## Channels
 
