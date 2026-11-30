@@ -34,7 +34,7 @@ import { Lanes, type Job, type JobContext, type Lane, type Moments, type ReadCon
 import { DeliveryState, type DeliveryReader, attributeMessage, renderMissedBlock, selectMissed, viewOf, isAddressed, DEFAULT_MISSED_BLOCK_MAX_CHARS } from './delivery.js';
 import { McplRpcError, capabilityDenied } from './errors.js';
 import { MESSAGING_FEATURE_SET, buildServerCapabilities, featureSetForTool } from './feature-sets.js';
-import { isDmChannelId, parseDmChannelId } from './history.js';
+import { isDmChannelId, looksLikeBotEmail, parseDmChannelId } from './history.js';
 import { LONG_TIMEOUT_MS, ZulipNoAnswer, ZulipRefused } from './zulip-api.js';
 import type { FiltersPlane } from './filters.js';
 import { buildAttachmentBlocks, type AttachmentSource, type InlineOptions } from './attachments.js';
@@ -2329,10 +2329,8 @@ export class ZulipMcplServer {
     const open = this.channelManager.isKeyOpen(ev.key);
     if (!open && !addressed) return;
     if (open && !addressed && !ev.onOwnMessage) {
-      const accepted = this.delivery.acceptedThrough(ev.key) ?? 0;
-      const held = new Set(this.delivery.heldIds(ev.key));
       const ids = ev.messageIds.map(Number).filter((n) => Number.isFinite(n));
-      if (!ids.some((n) => n <= accepted || held.has(n))) return;
+      if (!this.recordsShowOffered(ev.key, ids)) return;
     }
 
     const head = messageLineHead({
@@ -2351,6 +2349,13 @@ export class ZulipMcplServer {
     const movedToChannelId = hearsDestination ? destinationId : null;
     const movedTo = movedToChannelId ? ` (now in ${movedToChannelId})` : destinationId ? ' (now in another stream)' : '';
     const fromTopic = ev.previousTopic !== null ? ` [moved from topic "${ev.previousTopic}"${movedTo}]` : (movedTo ? ` [moved${movedTo}]` : '');
+    // Zulip's edit time has one-second resolution and the host dedupes
+    // pushes by eventId: a counter keeps two edits within a second apart.
+    const stamp = `${ev.timestamp.getTime()}.${++this.changeSeq}`;
+    if (!open && this.addressesUnseenMessage(ev)) {
+      this.pushEditedMessage(ctx, ev, `${ev.content ?? ''} (edited)${fromTopic}${byOther}`, stamp);
+      return;
+    }
     let line: string;
     if (ev.kind === 'edit') {
       line = `[edited] ${head}${ev.content ?? ''}${fromTopic}${byOther}`;
@@ -2362,9 +2367,6 @@ export class ZulipMcplServer {
       line = `[deleted] ${head}message deleted${others}${wasQuoted}`;
     }
     const tag = ev.kind === 'delete' ? CHAT_TAGS.deleted : CHAT_TAGS.edited;
-    // Zulip's edit time has one-second resolution and the host dedupes
-    // pushes by eventId: a counter keeps two edits within a second apart.
-    const stamp = `${ev.timestamp.getTime()}.${++this.changeSeq}`;
     const message: KeyedMessage = {
       key: ev.key,
       messageId: `${ev.kind}:${ev.messageId}:${stamp}`,
@@ -2411,6 +2413,39 @@ export class ZulipMcplServer {
         targetMessageId: ev.messageId,
       });
     }
+  }
+
+  private recordsShowOffered(key: ChannelKey, ids: number[]): boolean {
+    const accepted = this.delivery.acceptedThrough(key) ?? 0;
+    const held = new Set(this.delivery.heldIds(key));
+    return ids.some((n) => n <= accepted || held.has(n));
+  }
+
+  private addressesUnseenMessage(ev: MessageChangeEvent): boolean {
+    if (ev.kind !== 'edit' || ev.isDM || ev.leftChannel || ev.onOwnMessage) return false;
+    if (ev.previouslyMentioned !== false || ev.previouslyReplyToSelf === true || ev.previouslyReplyToSelf === null) return false;
+    const id = Number(ev.messageId);
+    return Number.isFinite(id) && !this.recordsShowOffered(ev.key, [id]);
+  }
+
+  private pushEditedMessage(ctx: Ctx, ev: MessageChangeEvent, text: string, stamp: string): void {
+    const message = this.attributed({
+      key: ev.key,
+      messageId: ev.messageId,
+      threadId: ev.topic || undefined,
+      author: { id: ev.authorId ?? 'unknown', name: ev.authorName ?? 'unknown author' },
+      timestamp: ev.timestamp.toISOString(),
+      content: [{ type: 'text', text }],
+      tags: [
+        ev.mentioned ? CHAT_TAGS.mention : CHAT_TAGS.reply,
+        ...(ev.authorEmail !== null ? [looksLikeBotEmail(ev.authorEmail) ? CHAT_TAGS.fromBot : CHAT_TAGS.fromHuman] : []),
+      ],
+      metadata: { topic: ev.topic, mentioned: ev.mentioned, replyToSelf: ev.replyToSelf === true },
+    });
+    const sent = this.pushEvent(message, `zulip_edit_${ev.messageId}_${stamp}`);
+    void sent.then((delivered) => ctx.lane.answer((c) => {
+      if (delivered) c.w.channels.noteConversation(ev.key, this.asLastSeen(ev.key, message));
+    }));
   }
 
   private projectHistoryReactions(messages: KeyedMessage[]): KeyedMessage[] {

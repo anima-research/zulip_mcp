@@ -14,7 +14,7 @@ import {
   type PushEventParams,
 } from '@animalabs/mcpl-core';
 import { contractEnv } from './env.ts';
-import { apis, newStream, until } from './zulip.ts';
+import { apis, newStream, uniqueName, until } from './zulip.ts';
 
 const env = contractEnv();
 const { user, bot } = apis(env);
@@ -224,3 +224,65 @@ for (const mode of ['compat', 'strict']) {
     } finally { await stop(); }
   });
 }
+
+test('end to end: on a closed channel, an edit that adds the bot\'s mention to a plain message reaches the host as the message itself when the bot is subscribed, and the next edit as a line; when the bot isn\'t subscribed, Zulip sends the bot no event for it', async () => {
+  const subscribed = await newStream(env, 'e2e-mention-added');
+  const unsubscribed = uniqueName('e2e-mention-added-unsubscribed');
+  await user.ok('POST', 'users/me/subscriptions', { subscriptions: [{ name: unsubscribed }], principals: [await user.myId()] });
+  const botName = (await bot.ok('GET', 'users/me')).full_name as string;
+  const { host, pushed, stop } = await serve();
+  const idOf = (p: PushEventParams) => String((p.origin as { messageId?: unknown }).messageId);
+  const about = (id: number) => pushed.filter((p) => idOf(p) === String(id) || idOf(p).startsWith(`edit:${id}:`));
+  let queueId: string | null = null;
+  try {
+    const channelId = `zulip:${subscribed}`;
+    await registered(host, channelId);
+    await registered(host, `zulip:${unsubscribed}`);
+    await host.sendRequest(method.CHANNELS_OPEN, { channelId, type: 'zulip', address: {} });
+    await host.sendRequest(method.CHANNELS_CLOSE, { channelId });
+
+    const plain = await user.ok('POST', 'messages', { type: 'stream', to: subscribed, topic: 'deploys', content: 'ship it' });
+    await until(async () => {
+      const missed = (await host.sendRequest('tools/call', { name: 'channel_missed', arguments: { channel: channelId } })) as { content: { text: string }[] };
+      return JSON.parse(missed.content[0].text).talliedThroughMessageId === plain.id ? true : undefined;
+    }, `message ${plain.id} let go on the closed channel`);
+    await user.ok('PATCH', `messages/${plain.id}`, { content: `@**${botName}** ship it` });
+    const edit = await until(() => about(plain.id)[0], `the edit of ${plain.id} pushed to the host`);
+    assert.equal(idOf(edit), String(plain.id), 'the message itself, and not a line about it');
+    assert.deepEqual(edit.tags, ['chat:mention', 'chat:from-human']);
+    assert.match(edit.eventId, new RegExp(`^zulip_edit_${plain.id}_`));
+    assert.equal('change' in (edit.origin as object), false);
+    assert.match((edit.payload.content[0] as { text: string }).text, /ship it \(edited\)$/);
+    await user.ok('PATCH', `messages/${plain.id}`, { content: `@**${botName}** ship it today` });
+    const second = await until(() => about(plain.id)[1], `the second edit of ${plain.id} pushed to the host`);
+    assert.match(idOf(second), new RegExp(`^edit:${plain.id}:`), 'the next edit is a line about the message');
+
+    const queue = await bot.ok('POST', 'register', {
+      event_types: ['message', 'update_message'],
+      all_public_streams: true,
+      apply_markdown: false,
+      client_capabilities: { notification_settings_null: false, bulk_message_deletion: true },
+    });
+    queueId = queue.queue_id;
+    const unseen = await user.ok('POST', 'messages', { type: 'stream', to: unsubscribed, topic: 'deploys', content: 'ship it' });
+    await user.ok('PATCH', `messages/${unseen.id}`, { content: `@**${botName}** ship it` });
+    const later = await user.ok('POST', 'messages', { type: 'stream', to: unsubscribed, topic: 'deploys', content: `@**${botName}** still there?` });
+    const events: { id: number; type: string; message_id?: number; message?: { id: number } }[] = [];
+    let lastEventId: number = queue.last_event_id;
+    await until(async () => {
+      const got = await bot.ok('GET', 'events', { queue_id: queue.queue_id, last_event_id: lastEventId, dont_block: true });
+      for (const e of got.events) {
+        lastEventId = Math.max(lastEventId, e.id);
+        events.push(e);
+      }
+      return events.some((e) => e.type === 'message' && e.message?.id === later.id) ? true : undefined;
+    }, `the later mention ${later.id} in the bot's own event queue`);
+    assert.ok(events.some((e) => e.type === 'message' && e.message?.id === unseen.id), 'the bot\'s queue has the plain message');
+    assert.deepEqual(events.filter((e) => e.type === 'update_message' && e.message_id === unseen.id), [], 'Zulip sends no event for the edit that adds the mention');
+    await until(() => pushed.find((p) => idOf(p) === String(later.id)), `the later mention ${later.id} pushed to the host`);
+    assert.deepEqual(about(unseen.id), [], 'and the host gets nothing for it');
+  } finally {
+    if (queueId !== null) await bot.call('DELETE', 'events', { queue_id: queueId });
+    await stop();
+  }
+});
