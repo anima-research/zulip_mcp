@@ -16,7 +16,8 @@ export ZULIP_REALM_TAG=research
   Primitive, array and null successes are preserved unchanged; their warning is stderr-only.
 - `strict`: emit tagged IDs and reject bare inputs.
 
-Tags match `[a-z0-9][a-z0-9_-]{0,63}`. Enabled modes require an explicit,
+Tags match `[a-z0-9][a-z0-9_-]{0,63}`, except `zulip`, which is reserved for
+`zulip:<stream>` channel IDs. Enabled modes require an explicit,
 distinct, stable `ZULIP_REALM_TAG` per realm; there is no hostname inference.
 Tags are routing guards, not authentication. Invalid enabled configuration fails
 before Zulip requests. Startup logs the active mode and tag once.

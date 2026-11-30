@@ -85,6 +85,17 @@ test('invalid realm config fails before profile, settings or password exchange',
   assert.equal(calls, 0);
 });
 
+test('startup rejects the reserved zulip realm tag before any requests', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ result: 'success', user_id: 1 }));
+  for (const mode of ['strict', 'compat']) {
+    await assert.rejects(initializeZulipClient({
+      ZULIP_REALM: 'https://alpha.example.invalid', ZULIP_EMAIL: 'bot@example.invalid', ZULIP_API_KEY: 'test',
+      ZULIP_ID_MODE: mode, ZULIP_REALM_TAG: 'zulip',
+    }), /ZULIP_REALM_TAG.*collides with zulip:<stream> channel IDs/);
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('legacy preserves schemas, payload identity and unused realm configuration', () => {
   const ids = MessageIds.fromEnv('not a URL', { ZULIP_REALM_TAG: 'INVALID' });
   assert.equal(ids.mode, 'legacy');

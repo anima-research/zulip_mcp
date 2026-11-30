@@ -191,7 +191,7 @@ are likely to touch:
 | Variable | Default | Meaning |
 |---|---|---|
 | `ZULIP_ID_MODE` | `legacy` | Message-ID format: `legacy`, `compat` (tagged output, bare inputs warn), or `strict` (tagged only) |
-| `ZULIP_REALM_TAG` | — | Required in compat/strict; choose a distinct, stable tag per realm |
+| `ZULIP_REALM_TAG` | — | Required in compat/strict; choose a distinct, stable tag per realm other than `zulip` (reserved for `zulip:<stream>` channel IDs) |
 | `ZULIP_SESSION_ID` | bot email (from env or zuliprc) | Keys the persistent state files (monitoring, delivery, filters); set it when two sessions of one bot share a state dir |
 | `ZULIP_STATE_DIR` | `~/.zulip_mcp_state` | Where those files live |
 | `ZULIP_SUBSCRIBE` | — | Streams to subscribe the bot to, once a client has connected and the stream list has been read, or, for a client without MCPL, once its read of the list got no answer |

@@ -218,6 +218,11 @@ export function parseRetryAfter(after: string | null | undefined): number | unde
   return Number.isFinite(seconds) ? Math.max(0, seconds) : undefined;
 }
 
+/** Node runs timers above the signed 32-bit limit after just 1 ms. */
+export function retryDelayMs(backoffMs: number, retryAfterSeconds?: number): number {
+  return Math.min(2 ** 31 - 1, Math.max(backoffMs, (retryAfterSeconds ?? 0) * 1000));
+}
+
 export function httpTransport(config: HttpTransportConfig): Transport {
   return async (method, path, params, opts) => {
     const timeoutMs = opts?.timeoutMs ?? config.timeoutMs ?? DEFAULT_TIMEOUT_MS;

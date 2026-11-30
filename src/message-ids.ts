@@ -10,6 +10,7 @@ const ID_ARRAYS = new Set(['message_ids', 'messageIds', 'targetMessageIds', 'unv
 export class MessageIds {
   constructor(readonly tag: string, readonly mode: IdMode = 'legacy') {
     if (!TAG.test(tag) || tag !== tag.trim()) throw new Error('ZULIP_REALM_TAG must match [a-z0-9][a-z0-9_-]{0,63}');
+    if (tag === 'zulip') throw new Error('ZULIP_REALM_TAG "zulip" is reserved because it collides with zulip:<stream> channel IDs');
     if (!['legacy', 'compat', 'strict'].includes(mode)) throw new Error('ZULIP_ID_MODE must be legacy, compat or strict');
   }
 

@@ -9,7 +9,7 @@
  */
 
 import type { PlatformSystemEvent, OnSystemEvent } from './adapter.js';
-import { isRefusal, LONG_TIMEOUT_MS, refusalFacts, refusalText, ZulipNoAnswer, type ZulipApi } from '../zulip-api.js';
+import { isRefusal, LONG_TIMEOUT_MS, refusalFacts, refusalText, retryDelayMs, ZulipNoAnswer, type ZulipApi } from '../zulip-api.js';
 import type { StreamDirectory, ZulipStreamEvent } from '../stream-directory.js';
 
 export interface ZulipEventMessage {
@@ -278,7 +278,7 @@ export class ZulipEventLoop {
         if (isRefusal(response) || !Array.isArray(response.events)) {
           this.consecutiveFailures++;
           const facts = isRefusal(response) ? refusalFacts(response) : {};
-          const delay = Math.min(2 ** 31 - 1, Math.max(this.backoffDelay(this.consecutiveFailures), (facts.retryAfterSeconds ?? 0) * 1000));
+          const delay = retryDelayMs(this.backoffDelay(this.consecutiveFailures), facts.retryAfterSeconds);
           const refused = isRefusal(response) ? refusalText(response) : null;
           console.error(refused === null
             ? `Zulip events.retrieve returned no events array (attempt ${this.consecutiveFailures}); retrying in ${delay}ms`
@@ -414,8 +414,8 @@ export class ZulipEventLoop {
         }
 
         this.consecutiveFailures++;
-        const delay = Math.min(2 ** 31 - 1, Math.max(this.backoffDelay(this.consecutiveFailures),
-          error instanceof ZulipNoAnswer ? (error.retryAfterSeconds ?? 0) * 1000 : 0));
+        const delay = retryDelayMs(this.backoffDelay(this.consecutiveFailures),
+          error instanceof ZulipNoAnswer ? error.retryAfterSeconds : undefined);
         const nonJson = error instanceof ZulipNoAnswer && error.kind === 'not-json';
         if (nonJson) {
           console.error(

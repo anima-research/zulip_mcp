@@ -30,7 +30,7 @@ import { TOOL_CLASSES } from '../src/tool-classes.ts';
 import { standInApi } from './zulip-stand-in.ts';
 import { realm as httpRealm } from './http-realm.ts';
 import { initializeZulipClient, type ZulipSession } from '../src/zulip-client.ts';
-import { ZulipNoAnswer, ZulipRefused } from '../src/zulip-api.ts';
+import { httpTransport, zulipApi, ZulipNoAnswer, ZulipRefused } from '../src/zulip-api.ts';
 import { dmKey, streamKey, type ChannelKey, type KeyedMessage } from '../src/channel-key.ts';
 import { parseDmChannelId } from '../src/history.ts';
 import { StreamDirectory } from '../src/stream-directory.ts';
@@ -6604,6 +6604,47 @@ test('after a break of the event queue, a read that Zulip refuses by its rate li
   await h.server.quiet();
   assert.deepEqual(seenIds(h), ['1', '2', '3', 'notice']);
   await h.close();
+});
+
+test('history does not retry immediately on an oversized Retry-After header', async t => {
+  const h = harness();
+  const maxTimerMs = 2 ** 31 - 1;
+  let scheduledMs: number | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await initialize(h, true);
+    await settled(h);
+    await h.host.sendRequest(method.CHANNELS_OPEN, { channelId: 'zulip:general', type: 'zulip', address: {} });
+    h.adapter.emit!(streamMsg(1));
+    await until(() => h.delivery.watermark('zulip:general') === 1, '1 accepted');
+
+    let reads = 0;
+    t.mock.method(globalThis, 'fetch', async () => ++reads === 1
+      ? new Response('service unavailable', { status: 503, headers: { 'Retry-After': '2147484' } })
+      : Response.json({ result: 'success', messages: [], found_newest: true }));
+    const api = zulipApi(httpTransport({ apiUrl: 'https://alpha.example.invalid/api/v1', authHeader: '' }));
+    const history = new ZulipAdapter(api, { selfUserId: 100, sessionId: 'session' }, { directory: historyStreams() });
+    h.adapter.fetchHistory = history.fetchHistory.bind(history);
+
+    // Observe the delay without replacing Node's timer overflow behavior.
+    const schedule = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms?: number) => {
+      const timer = schedule(callback, ms);
+      if (ms !== undefined && ms >= maxTimerMs) {
+        scheduledMs = ms;
+        retryTimer = timer;
+      }
+      return timer;
+    });
+    breakQueue(h);
+    await until(() => scheduledMs !== undefined || reads > 1, 'the history retry to be scheduled');
+    await new Promise<void>(resolve => schedule(resolve, 20));
+    assert.equal(reads, 1, 'history must not retry after Node falls back to a 1 ms timer');
+    assert.equal(scheduledMs, maxTimerMs);
+  } finally {
+    clearTimeout(retryTimer);
+    await h.close();
+  }
 });
 
 test('after a break of the event queue, an open lane whose read gets no answer holds back only itself: the other open lanes get the gap notice, and it gets its recovered rows and then the notice once its read answers', async () => {
