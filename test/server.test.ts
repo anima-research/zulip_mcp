@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync, readFileSync, utimesSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ChangeEntry, ChannelHistoryPage, ChannelHistoryQuery, MessageChangeEvent, OnIncomingMessage, OnMessageChange, OnReaction, OnSystemEvent, PlatformAdapter, RoutingHints } from '../src/platforms/adapter.ts';
-import { ZulipMcplServer, type ZulipMcplServerOptions } from '../src/server.ts';
+import { PRE_INITIALIZE_LIMIT, ZulipMcplServer, type ZulipMcplServerOptions } from '../src/server.ts';
 import { ZulipAdapter } from '../src/platforms/zulip.ts';
 import type { ZulipRawMessage } from '../src/history.ts';
 import { FiltersPlane, type ZulipFilters } from '../src/filters.ts';
@@ -311,6 +311,8 @@ interface Harness {
   served: Promise<void>;
   serverSide: McplConnection;
   serverRead: string[];
+  /** Every line the server wrote to the host, raw and in order. */
+  wire: string[];
   policy: { rejectIds: Set<string>; rejectOnce: Set<string>; failIncomingBatches: number; changedAnswer: 'accept' | 'refuse' | 'error' | 'reconcile' | 'held'; reconcileOpens: { channelId: string; ok: boolean; detail: string }[]; rejectPushes: Set<string>; heldChanged: (() => void)[]; holdPushes: boolean; heldPushes: (() => void)[]; holdRegister: boolean; heldRegister: (() => void)[] };
   close(): Promise<void>;
 }
@@ -448,6 +450,13 @@ function harness(opts: HarnessOptions = {}): Harness {
     }
   });
 
+  const wire: string[] = [];
+  let partial = '';
+  toHost.on('data', (chunk: Buffer) => {
+    const lines = (partial + chunk.toString()).split('\n');
+    partial = lines.pop()!;
+    wire.push(...lines);
+  });
   const served = server.serve(serverConn);
   return {
     server,
@@ -460,6 +469,7 @@ function harness(opts: HarnessOptions = {}): Harness {
     served,
     serverSide: serverConn,
     serverRead,
+    wire,
     policy,
     async close() {
       // EOF on the server's stdin analog: readline closes on 'end', not on
@@ -615,6 +625,62 @@ test('an unknown MCP protocol revision is answered with the fallback', async () 
   })) as { protocolVersion: string };
   assert.equal(result.protocolVersion, '2024-11-05');
   await h.close();
+});
+
+// --- pre-initialize probes ---------------------------------------------------
+
+test('requests before initialize are answered -32601 with their ids, then initialize and tools/list work', async () => {
+  for (const mcpl of [false, true]) {
+    const reference = harness({ mcpl });
+    const expected = await initialize(reference, mcpl);
+    await reference.close();
+
+    const h = harness({ mcpl });
+    const probes = ['server/discover', 'some/other/probe'].map((m) =>
+      h.host.sendRequest(m, {}).then(() => assert.fail(`${m} answered`), (err: Error & { code?: number }) => err),
+    );
+    const errors = await Promise.all(probes);
+    for (const err of errors) assert.equal(err.code, -32601, err.message);
+    assert.deepEqual(await initialize(h, mcpl), expected);
+    assert.equal(h.server.mcplMode, mcpl);
+    const { tools } = (await h.host.sendRequest('tools/list')) as { tools: { name: string }[] };
+    assert.deepEqual(tools.map((t) => t.name), toolDefinitions.map((t) => t.name));
+    // The two errors answered the probes' own ids, in order.
+    const answered = h.wire.slice(0, 2).map((line) => JSON.parse(line) as { id: unknown; error?: { code: number } });
+    assert.deepEqual(answered.map((r) => r.error?.code), [-32601, -32601]);
+    assert.notEqual(answered[0].id, answered[1].id);
+    await h.close();
+  }
+});
+
+test('a notification before initialize is ignored, not answered', async () => {
+  const h = harness({ mcpl: false });
+  h.host.sendNotification('notifications/cancelled', { requestId: 0 });
+  h.host.sendNotification('server/hello');
+  const init = await initialize(h, false);
+  assert.equal(init.serverInfo.name, 'zulip-mcp-test');
+  // The initialize result is the first thing the server ever wrote.
+  assert.equal(h.wire.length, 1);
+  assert.equal((JSON.parse(h.wire[0]) as { result?: unknown }).result !== undefined, true);
+  assert.deepEqual(await h.host.sendRequest('ping'), {});
+  await h.close();
+});
+
+test('past the pre-initialize bound the server closes the connection', async () => {
+  const h = harness({ mcpl: false });
+  let done = false;
+  void h.served.then(() => { done = true; });
+  const tick = () => new Promise((r) => setTimeout(r, 50));
+  // Up to the bound, it keeps waiting for initialize.
+  for (let i = 0; i < PRE_INITIALIZE_LIMIT; i++) h.host.sendNotification('server/hello');
+  await tick();
+  assert.equal(done, false, 'closed before the bound');
+  // One more and it gives up.
+  h.host.sendNotification('server/hello');
+  await until(() => done, 'serve() to end past the bound');
+  assert.equal(h.wire.length, 0);
+  await h.server.shutdown();
+  h.host.close();
 });
 
 test('initialize carries the 0.5 manifest, and mcpl/manifest answers with the same snapshot (§5.1, §17.4)', async () => {

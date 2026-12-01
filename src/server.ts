@@ -56,6 +56,8 @@ const REMOVED_LINE = '';
 
 const KNOWN_MCP_PROTOCOL_VERSIONS = new Set(['2024-11-05', '2025-03-26', '2025-06-18']);
 const FALLBACK_MCP_PROTOCOL_VERSION = '2024-11-05';
+/** Messages tolerated before `initialize` (requests answered -32601, notifications ignored). */
+export const PRE_INITIALIZE_LIMIT = 16;
 
 const MISSED_VICINITY = 7;
 const CATCHUP_HARD_CAP = 10_000;
@@ -488,11 +490,22 @@ export class ZulipMcplServer {
   }
 
   private async handleInitialize(conn: McplConnection): Promise<boolean> {
-    const msg = await conn.nextMessage();
-    if (msg.type !== 'request' || msg.request.method !== method.INITIALIZE) {
-      console.error('[zulip-mcp] Expected initialize request, got:', msg);
-      conn.close();
-      return false;
+    // Some clients probe before the handshake (Antigravity's `agy` sends
+    // `server/discover` first). Until `initialize` arrives, a request is
+    // answered "method not found" and a notification is ignored; past
+    // PRE_INITIALIZE_LIMIT such messages the client is taken as broken.
+    let msg = await conn.nextMessage();
+    let skipped = 0;
+    while (msg.type !== 'request' || msg.request.method !== method.INITIALIZE) {
+      if (++skipped > PRE_INITIALIZE_LIMIT) {
+        console.error(`[zulip-mcp] No initialize request within ${PRE_INITIALIZE_LIMIT} messages; closing. Last got:`, msg);
+        conn.close();
+        return false;
+      }
+      if (msg.type === 'request') {
+        conn.sendError(msg.request.id, -32601, `Method not found before initialize: ${msg.request.method}`);
+      }
+      msg = await conn.nextMessage();
     }
 
     const params = msg.request.params as McplInitializeParams | undefined;
