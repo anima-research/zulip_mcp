@@ -1,4 +1,4 @@
-import { parseDmChannelId } from './history.js';
+import { parseDmChannelId } from './channel-key.js';
 
 export interface StreamEntry {
   stream_id: number;

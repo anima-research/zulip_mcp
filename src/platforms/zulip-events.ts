@@ -227,7 +227,7 @@ export class ZulipEventLoop {
       this.pendingGap = null;
       const since = gap.lastMessageId != null
         ? `after message id ${gap.lastMessageId}` +
-          (gap.lastMessageTimestamp != null
+          (gap.lastMessageTimestamp != null && Number.isFinite(gap.lastMessageTimestamp)
             ? ` (${new Date(gap.lastMessageTimestamp * 1000).toISOString()})`
             : '')
         : 'since the last delivered message';

@@ -32,6 +32,23 @@ export type KeyedMessage = Omit<IncomingChannelMessage, 'channelId'> & {
   streamNameShown?: string;
 };
 
+export const DM_CHANNEL_PREFIX = 'zulip:dm:';
+
+export function dmChannelIdFor(userIds: number[]): string {
+  return DM_CHANNEL_PREFIX + [...userIds].sort((a, b) => a - b).join('+');
+}
+
+export function parseDmChannelId(channelId: string): number[] | null {
+  if (!channelId.startsWith(DM_CHANNEL_PREFIX)) return null;
+  const ids = channelId.slice(DM_CHANNEL_PREFIX.length).split('+').map((s) => Number(s));
+  if (ids.length === 0 || ids.some((n) => !Number.isInteger(n) || n <= 0)) return null;
+  return ids;
+}
+
+export function isDmChannelId(channelId: string): boolean {
+  return parseDmChannelId(channelId) !== null;
+}
+
 export function toWire(message: KeyedMessage, channelId: string): IncomingChannelMessage {
   const { key: _key, streamNameShown: _shown, ...rest } = message;
   return { ...rest, channelId };
