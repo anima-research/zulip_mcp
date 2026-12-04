@@ -2,7 +2,8 @@
 
 import type { ChannelDescriptor, TextContent } from '@animalabs/mcpl-core';
 import { CHAT_TAGS } from '@animalabs/mcpl-core';
-import { dmKey, streamKey, type ChannelKey, type KeyedMessage } from './channel-key.js';
+import { DM_CHANNEL_PREFIX, dmChannelIdFor, dmKey, isDmChannelId, parseDmChannelId, streamKey, type ChannelKey, type KeyedMessage } from './channel-key.js';
+export { DM_CHANNEL_PREFIX, dmChannelIdFor, isDmChannelId, parseDmChannelId };
 import { cleanMarkdown, extractZulipAttachments, type AttachmentRef } from './content.js';
 import type { ZulipApi } from './zulip-api.js';
 
@@ -144,28 +145,11 @@ function narrowFor(q: Pick<HistoryQuery, 'streamId' | 'streamName' | 'topic' | '
 
 // Ids, not names, because names change and ids are what the send API takes.
 
-export const DM_CHANNEL_PREFIX = 'zulip:dm:';
-
 export function dmCounterparts(recipients: ZulipRecipient[], selfUserId: number | null): ZulipRecipient[] {
   const others = recipients.filter((r) => selfUserId === null || r.id !== selfUserId);
   const noOneElse = others.length === 0;
   const parties = noOneElse ? recipients : others;
   return [...parties].sort((a, b) => a.id - b.id);
-}
-
-export function dmChannelIdFor(userIds: number[]): string {
-  return DM_CHANNEL_PREFIX + [...userIds].sort((a, b) => a - b).join('+');
-}
-
-export function parseDmChannelId(channelId: string): number[] | null {
-  if (!channelId.startsWith(DM_CHANNEL_PREFIX)) return null;
-  const ids = channelId.slice(DM_CHANNEL_PREFIX.length).split('+').map((s) => Number(s));
-  if (ids.length === 0 || ids.some((n) => !Number.isInteger(n) || n <= 0)) return null;
-  return ids;
-}
-
-export function isDmChannelId(channelId: string): boolean {
-  return parseDmChannelId(channelId) !== null;
 }
 
 export function keyOfMessage(m: ZulipMessage, selfUserId: number | null): ChannelKey | null {

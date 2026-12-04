@@ -1,5 +1,4 @@
-import { dmKey, parseKey, streamKey, type ChannelKey } from './channel-key.js';
-import { dmChannelIdFor, parseDmChannelId } from './history.js';
+import { dmChannelIdFor, dmKey, parseDmChannelId, parseKey, streamKey, type ChannelKey } from './channel-key.js';
 import type { StreamDirectory } from './stream-directory.js';
 
 export type KeyAnswer = { key: ChannelKey } | { refusal: string } | { unknownName: string };

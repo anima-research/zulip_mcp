@@ -4,9 +4,9 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { constants as fsConstants, type FileHandle, open, readlink, realpath } from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
-import { basename, isAbsolute, resolve, sep } from 'node:path';
+import { constants as fsConstants, type FileHandle, lstat, open, readlink, realpath } from 'node:fs/promises';
+import { realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { ContentBlock } from '@animalabs/mcpl-core';
 
 /** Zulip Cloud's default `MAX_FILE_UPLOAD_SIZE`, used when the realm does not advertise its own. */
@@ -33,9 +33,15 @@ export function parseUploadRoots(spec: string | undefined, cwd: string = process
       throw new Error(`ZULIP_UPLOAD_ROOTS: entry "${entry}" is not name=path (name: letters, digits, _ or -)`);
     }
     if (roots.has(name)) throw new Error(`ZULIP_UPLOAD_ROOTS: root "${name}" is listed twice`);
+    if (dir.includes('\0')) {
+      throw new Error(`ZULIP_UPLOAD_ROOTS: root "${name}" path contains a null byte`);
+    }
     let canonical: string;
     try {
       canonical = realpathSync(resolve(cwd, dir));
+      if (!statSync(canonical).isDirectory()) {
+        throw new Error('not a directory');
+      }
     } catch (err) {
       throw new Error(`ZULIP_UPLOAD_ROOTS: root "${name}" (${dir}): ${(err as Error).message}`);
     }
@@ -205,8 +211,24 @@ function mimeFromArg(arg: AttachmentArg, what: string): string | undefined {
   return bare;
 }
 
-function inside(path: string, rootDir: string): boolean {
-  return path === rootDir || path.startsWith(rootDir + sep);
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * True when `candidate` lies within `rootDir` using `path.relative` rather than
+ * raw string prefix checks (avoiding `/tmp/up` vs `/tmp/uploads2` collisions,
+ * trailing-separator quirks, and `/` root edge cases). Rejects null bytes.
+ */
+export function isPathInsideRoot(
+  candidate: string,
+  rootDir: string,
+  options: { allowEqual?: boolean } = {},
+): boolean {
+  if (!candidate || !rootDir || candidate.includes('\0') || rootDir.includes('\0')) return false;
+  const normalizedRoot = resolve(rootDir);
+  const normalizedCandidate = resolve(candidate);
+  const rel = relative(normalizedRoot, normalizedCandidate);
+  if (rel === '') return options.allowEqual === true;
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('..\\') && !isAbsolute(rel);
 }
 
 function fsFailure(file: string, err: unknown): Error {
@@ -220,34 +242,131 @@ function fsFailure(file: string, err: unknown): Error {
   return new Error(`attachment "${file}": ${why}`);
 }
 
-async function resolveUnderRoot(file: string, policy: UploadPolicy): Promise<{ canonical: string; rootDir: string; rootName: string }> {
-  if (!LOCAL_FILES_SUPPORTED) {
-    throw new Error(`local-file attachments are supported on Linux only (containment is bound to the open descriptor via /proc/self/fd); pass base64 \`data\` instead`);
+/**
+ * Resolve the deepest existing ancestor of `target` via `realpath`, preserving
+ * any non-existent trailing segments. Handles platform symlink aliases (e.g.
+ * `/var` -> `/private/var` on macOS) even for broken symlink targets.
+ */
+async function canonicalizeExistingAncestor(target: string): Promise<string> {
+  let cur = resolve(target);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const canonical = await realpath(cur);
+      return tail.length === 0 ? canonical : resolve(canonical, ...tail);
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return resolve(target);
+      tail.unshift(basename(cur));
+      cur = parent;
+    }
   }
+}
+
+/**
+ * Walk every path component under `rootDir` with `lstat`/`readlink` so broken
+ * symlinks, parent-component symlinks, and multi-hop symlink chains that escape
+ * `rootDir` are caught as escapes even when the final target does not exist.
+ */
+async function checkSymlinksWithinRoot(rootDir: string, candidate: string): Promise<'inside' | 'missing' | 'outside'> {
+  let current = rootDir;
+  const segments = relative(rootDir, candidate).split(sep).filter(Boolean);
+  let hops = 0;
+  while (segments.length > 0) {
+    const seg = segments.shift()!;
+    const next = resolve(current, seg);
+    if (!isPathInsideRoot(next, rootDir, { allowEqual: true })) return 'outside';
+    let st;
+    try {
+      st = await lstat(next);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      hops += 1;
+      if (hops > MAX_SYMLINK_HOPS) {
+        throw Object.assign(new Error('too many symbolic links'), { code: 'ELOOP' });
+      }
+      const rawTarget = await readlink(next);
+      if (rawTarget.includes('\0')) return 'outside';
+      const resolvedTarget = resolve(dirname(next), rawTarget);
+      const canonicalTarget = await canonicalizeExistingAncestor(resolvedTarget);
+      if (!isPathInsideRoot(canonicalTarget, rootDir, { allowEqual: true })) return 'outside';
+      const nextSegs = relative(rootDir, canonicalTarget).split(sep).filter(Boolean);
+      segments.unshift(...nextSegs);
+      current = rootDir;
+      continue;
+    }
+    current = next;
+  }
+  return 'inside';
+}
+
+/**
+ * Validate and resolve a `<root>/<path>` attachment path strictly inside its
+ * configured upload root, rejecting traversal, null bytes, backslash/absolute
+ * escapes, prefix collisions, and symlink escapes (including broken and
+ * parent-component symlinks).
+ */
+export async function resolveUploadPath(
+  file: string,
+  policy: UploadPolicy,
+): Promise<{ canonical: string; rootDir: string; rootName: string }> {
   if (policy.roots.size === 0) {
     throw new Error(`local-file attachments are disabled: no upload roots configured (set ZULIP_UPLOAD_ROOTS=name=/dir,...); pass base64 \`data\` instead`);
   }
+  if (file.includes('\0')) {
+    throw new Error('attachment path contains a null byte');
+  }
   const names = [...policy.roots.keys()].join(', ');
-  if (isAbsolute(file) || file.startsWith('\\') || /^[A-Za-z]:/.test(file)) {
+  if (isAbsolute(file) || file.startsWith('/') || file.startsWith('\\') || /^[A-Za-z]:/.test(file)) {
     throw new Error(`attachment "${file}": paths are root-relative (<root>/<path>); available roots: ${names}`);
+  }
+  if (file.includes('\\')) {
+    throw new Error(`attachment "${file}": paths must use "/" separators`);
   }
   const slash = file.indexOf('/');
   const rootName = slash < 0 ? file : file.slice(0, slash);
   const rest = slash < 0 ? '' : file.slice(slash + 1);
-  const rootDir = policy.roots.get(rootName);
-  if (!rootDir) throw new Error(`attachment "${file}": unknown upload root "${rootName}"; available roots: ${names}`);
+  const rawRootDir = policy.roots.get(rootName);
+  if (!rawRootDir) throw new Error(`attachment "${file}": unknown upload root "${rootName}"; available roots: ${names}`);
   if (!rest) throw new Error(`attachment "${file}": names a root, not a file in it`);
   const outside = new Error(`attachment "${file}": resolves outside upload root "${rootName}"`);
+  if (rest.startsWith('/') || /^[A-Za-z]:/.test(rest)) throw outside;
+  let rootDir: string;
+  try {
+    rootDir = await realpath(rawRootDir);
+  } catch (err) {
+    throw fsFailure(file, err);
+  }
   const candidate = resolve(rootDir, rest);
-  if (!inside(candidate, rootDir)) throw outside;
+  if (candidate === rootDir) throw new Error(`attachment "${file}": names a root, not a file in it`);
+  if (!isPathInsideRoot(candidate, rootDir)) throw outside;
+  let walkResult: 'inside' | 'missing' | 'outside';
+  try {
+    walkResult = await checkSymlinksWithinRoot(rootDir, candidate);
+  } catch (err) {
+    throw fsFailure(file, err);
+  }
+  if (walkResult === 'outside') throw outside;
   let canonical: string;
   try {
     canonical = await realpath(candidate);
   } catch (err) {
     throw fsFailure(file, err);
   }
-  if (!inside(canonical, rootDir)) throw outside;
+  if (canonical === rootDir) throw new Error(`attachment "${file}": names a root, not a file in it`);
+  if (!isPathInsideRoot(canonical, rootDir)) throw outside;
   return { canonical, rootDir, rootName };
+}
+
+async function resolveUnderRoot(file: string, policy: UploadPolicy): Promise<{ canonical: string; rootDir: string; rootName: string }> {
+  if (!LOCAL_FILES_SUPPORTED) {
+    throw new Error(`local-file attachments are supported on Linux only (containment is bound to the open descriptor via /proc/self/fd); pass base64 \`data\` instead`);
+  }
+  return resolveUploadPath(file, policy);
 }
 
 /** Local-file attachments need descriptor-bound containment, which only procfs provides. */
@@ -257,15 +376,15 @@ export const LOCAL_FILES_SUPPORTED = process.platform === 'linux';
  * O_NOFOLLOW guards only the final component, so a parent directory swapped
  * for a symlink between `realpath` and `open` would open a file outside the
  * root; `/proc/self/fd/N` says what the descriptor actually refers to. A file
- * unlinked after open reads back as `<root>/x (deleted)`, which still starts
- * with `<root>/`, and a sibling literally named `<root> (deleted)` must not
+ * unlinked after open reads back as `<root>/x (deleted)`, which still sits
+ * beneath `<root>/`, and a sibling literally named `<root> (deleted)` must not
  * pass as the root. Without procfs, Node has no descriptor-relative
  * resolution.
  */
 export async function verifyOpenedInsideRoot(handle: FileHandle, rootDir: string): Promise<boolean> {
   if (!LOCAL_FILES_SUPPORTED) return false;
   const actual = await readlink(`/proc/self/fd/${handle.fd}`);
-  return actual.startsWith(rootDir + sep);
+  return isPathInsideRoot(actual, rootDir, { allowEqual: false });
 }
 
 async function readCapped(handle: FileHandle, maxBytes: number): Promise<Buffer> {

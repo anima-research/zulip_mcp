@@ -1,8 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TextContent } from '@animalabs/mcpl-core';
-import { dmKey, isDmKey, parseKey, streamKey, type ChannelKey, type KeyedMessage } from './channel-key.js';
-import { dmChannelIdFor, parseDmChannelId } from './history.js';
+import { dmChannelIdFor, dmKey, isDmKey, parseDmChannelId, parseKey, streamKey, type ChannelKey, type KeyedMessage } from './channel-key.js';
 import type { DirectorySnapshot, StreamDirectory } from './stream-directory.js';
 import { messageLineHead } from './message-line.js';
 
@@ -93,7 +92,7 @@ export class DeliveryState {
         this.unresolved.set(name, u);
       };
       for (const [chan, id] of Object.entries(parsed.watermarks ?? {})) {
-        if (typeof id !== 'number' || !Number.isFinite(id) || id <= 0) continue;
+        if (typeof id !== 'number' || !Number.isFinite(id) || id < 0) continue;
         place(chan, (key) => this.watermarks.set(key, id), (u) => { u.watermark = id; });
       }
       for (const [chan, t] of Object.entries(parsed.missed ?? {})) {
@@ -244,11 +243,11 @@ export class DeliveryState {
     const existing = held.get(messageId);
     if (existing) {
       existing.status = status;
-    } else if (held.size >= HELD_CAP_PER_CHANNEL && messageId >= Math.max(...held.keys())) {
+    } else if (held.size >= HELD_CAP_PER_CHANNEL && messageId >= maxKey(held)) {
       console.error(`[zulip-mcp] ${this.fileKey(key) ?? key}: undelivered floor holds ${held.size} ids; not tracking ${messageId}`);
       return;
     } else {
-      if (held.size >= HELD_CAP_PER_CHANNEL) held.delete(Math.max(...held.keys()));
+      if (held.size >= HELD_CAP_PER_CHANNEL) held.delete(maxKey(held));
       held.set(messageId, { status, replayed: false, replyVerified: false });
     }
     if (status !== 'queued' && this.watermarkBelowHolds(key)) this.save();
@@ -296,7 +295,7 @@ export class DeliveryState {
   floor(key: ChannelKey): number | undefined {
     const held = this.held.get(key);
     if (!held || held.size === 0) return undefined;
-    return Math.min(...held.keys());
+    return minKey(held);
   }
 
   heldChannels(): ChannelKey[] {
@@ -380,9 +379,17 @@ export class DeliveryState {
   backfillMissed(key: ChannelKey, ambient: { id: number; text: string }[], scannedThrough: number): void {
     const t = this.missed.get(key);
     if (!t) return;
-    t.messages += ambient.length;
-    t.characters += ambient.reduce((n, m) => n + m.text.length, 0);
-    if (scannedThrough > t.talliedThrough) t.talliedThrough = scannedThrough;
+    const seen = new Set<number>();
+    let maxId = t.talliedThrough;
+    for (const m of ambient) {
+      if (m.id <= t.talliedThrough || seen.has(m.id)) continue;
+      seen.add(m.id);
+      t.messages += 1;
+      t.characters += m.text.length;
+      if (m.id > maxId) maxId = m.id;
+    }
+    if (scannedThrough > maxId) maxId = scannedThrough;
+    t.talliedThrough = maxId;
   }
 }
 
@@ -406,6 +413,18 @@ export type DeliveryReader = Pick<
 
 function num(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+function minKey(map: Map<number, unknown>): number {
+  let min = Infinity;
+  for (const k of map.keys()) if (k < min) min = k;
+  return min;
+}
+
+function maxKey(map: Map<number, unknown>): number {
+  let max = -Infinity;
+  for (const k of map.keys()) if (k > max) max = k;
+  return max;
 }
 
 export interface MissedView {
