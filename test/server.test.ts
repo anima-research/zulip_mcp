@@ -740,7 +740,7 @@ test('open → incoming with tags → publish routes to the topic of the convers
   await until(() => h.incoming.length === 1, 'channels/incoming');
   assert.equal(h.incoming[0].messageId, '2');
   assert.deepEqual(h.incoming[0].tags, ['chat:mention', 'chat:from-human']);
-  assert.equal((h.incoming[0].content[0] as { text: string }).text, '[T id=2] [#general > deploys] Ann (mention): ship it?');
+  assert.equal((h.incoming[0].content[0] as { text: string }).text, 'Ann: [T id=2] (mention) [#general > deploys] ship it?');
   assert.deepEqual(h.incoming[0].author, { id: '9', name: 'Ann' });
   assert.equal(h.incoming[0].threadId, 'deploys');
 
@@ -1655,9 +1655,9 @@ test('the reconnect sweep delivers what arrived while offline, by what the host 
     const general = second.pushed.find((p) => (p.origin as { mcplChannelId: string }).mcplChannelId === 'zulip:general')!;
     const generalText = (general.payload.content[0] as { text: string }).text;
     assert.match(generalText, /^<missed stream="#general" channelId="zulip:general" count="3" reason="backscroll">/);
-    assert.match(generalText, /\[T id=4\] \[#general > deploys\] Ann: while you were away/);
-    assert.match(generalText, /\[T id=5\] \[#general > deploys\] Ann \(mention\): @bot are you back\?/);
-    assert.match(generalText, /\[T id=6\] \[#general > release\] Ann: shipping now/);
+    assert.match(generalText, /Ann: \[T id=4\] \[#general > deploys\] while you were away/);
+    assert.match(generalText, /Ann: \[T id=5\] \(mention\) \[#general > deploys\] @bot are you back\?/);
+    assert.match(generalText, /Ann: \[T id=6\] \[#general > release\] shipping now/);
     assert.ok(general.tags!.includes('zulip:missed'));
     assert.ok(general.tags!.includes('chat:mention'));
 
@@ -1702,7 +1702,7 @@ test('a queue-expiry gap is healed from history for open channels before the mar
   assert.deepEqual(h.incoming.slice(1, 3).map((m) => m.messageId), ['2', '3']);
   assert.ok(h.incoming[1].tags!.includes('zulip:missed'));
   assert.equal((h.incoming[1].metadata as { recovered: boolean }).recovered, true);
-  assert.equal((h.incoming[1].content[0] as { text: string }).text, '[T id=2] [#general > deploys] Ann: msg 2', 'a recovered message is attributed like a live one');
+  assert.equal((h.incoming[1].content[0] as { text: string }).text, 'Ann: [T id=2] [#general > deploys] msg 2', 'a recovered message is attributed like a live one');
   const marker = h.incoming[3];
   assert.equal((marker.metadata as { kind: string; recoveredMessages: number }).kind, 'gap');
   assert.equal((marker.metadata as { recoveredMessages: number }).recoveredMessages, 2);
@@ -1745,15 +1745,13 @@ test('a DM from a new conversation registers its channel, is pushed with a reply
   assert.equal((push.origin as { stream?: string }).stream, undefined);
   // The stamp rides in origin: agent-framework stores origin as the message metadata on this path.
   assert.equal((push.origin as { attributed?: boolean }).attributed, true);
-  assert.equal((push.origin as { attributionHeader?: string }).attributionHeader, '[T id=500] [DM] Bo: ');
-  const first = (push.payload.content[0] as { text: string }).text;
-  assert.match(first, /^<system>Direct message from Bo \(user id 42\)\. To reply, use send_dm\(\["42"\]\) or publish to channel zulip:dm:42/);
-  assert.equal((push.payload.content[1] as { text: string }).text, '[T id=500] [DM] Bo: hey, got a minute?');
+  assert.equal((push.origin as { attributionHeader?: string }).attributionHeader, 'Bo: [T id=500] [DM] ');
+  assert.deepEqual((push.payload.content as { text: string }[]).map((c) => c.text), ['Bo: [T id=500] [DM] hey, got a minute?', BO_REPLY_NOTE]);
 
   await until(() => h.delivery.watermark('zulip:dm:42') === 500, 'watermark');
   h.adapter.emit!({ ...dm, messageId: '501', content: [{ type: 'text', text: 'still there?' }] });
   await until(() => h.pushed.length === 2, 'second push');
-  assert.equal((h.pushed[1].payload.content[0] as { text: string }).text, '[T id=501] [DM] Bo: still there?');
+  assert.equal((h.pushed[1].payload.content[0] as { text: string }).text, 'Bo: [T id=501] [DM] still there?');
 
   await h.host.sendRequest(method.CHANNELS_OPEN, { channelId: 'zulip:dm:42', type: 'zulip', address: {} });
   h.adapter.emit!({ ...dm, messageId: '502', content: [{ type: 'text', text: 'ok' }] });
@@ -2225,6 +2223,8 @@ test('a message still waiting in its channel when the connection ends is offered
   await second.close();
 });
 
+const BO_REPLY_NOTE = '<system>Direct message from Bo (user id 42). ' +
+  'To reply, use send_dm(["42"]) or publish to channel zulip:dm:42. DMs always reach you; there is nothing to subscribe to.</system>';
 const BO_DM: ChannelDescriptor = {
   id: 'zulip:dm:42',
   type: 'zulip',
@@ -2379,7 +2379,24 @@ test('two DMs that arrive close together in a new conversation both carry the fi
   h.adapter.emit!(boDm(500), BO_DM);
   h.adapter.emit!(boDm(501), BO_DM);
   await until(() => h.pushed.length === 2, 'both pushes');
-  for (const p of h.pushed) assert.match(firstText(p), /^<system>Direct message from Bo/);
+  assert.deepEqual(h.pushed.map((p) => (p.payload.content as { text: string }[]).map((c) => c.text)), [
+    ['Bo: [T id=500] [DM] dm 500', BO_REPLY_NOTE],
+    ['Bo: [T id=501] [DM] dm 501', BO_REPLY_NOTE],
+  ]);
+  await h.close();
+});
+
+test('the first DM on an open channel begins with its author and ends with the reply note, after an image too', async () => {
+  const h = harness({ visible: [DESCRIPTOR, BO_DM] });
+  await initialize(h, true);
+  await settled(h);
+  await h.host.sendRequest(method.CHANNELS_OPEN, { channelId: 'zulip:dm:42', type: 'zulip', address: {} });
+  const image = { type: 'image' as const, data: 'AAAA', mimeType: 'image/png' };
+  h.adapter.emit!({ ...boDm(500), content: [{ type: 'text', text: 'look' }, image] });
+  await until(() => h.incoming.length === 1, 'the DM on the open channel');
+  assert.deepEqual(h.incoming[0].content, [
+    { type: 'text', text: 'Bo: [T id=500] [DM] look' }, image, { type: 'text', text: BO_REPLY_NOTE },
+  ]);
   await h.close();
 });
 
@@ -2393,7 +2410,7 @@ test('after the host refuses a DM conversation\'s first message, the next DM car
   await h.server.quiet();
   h.adapter.emit!(boDm(501));
   await until(() => h.pushed.length === 2, 'the second push');
-  assert.equal(firstText(h.pushed[1]), '[T id=501] [DM] Bo: dm 501');
+  assert.deepEqual((h.pushed[1].payload.content as { text: string }[]).map((c) => c.text), ['Bo: [T id=501] [DM] dm 501']);
   await h.close();
 });
 
@@ -3415,19 +3432,23 @@ test('reactions surface only on channels opted in, never wake, and honour suppre
     await until(() => h.incoming.length === 1, 'reaction on the open channel');
     const r = h.incoming[0];
     assert.deepEqual(r.tags, ['chat:reaction']);
-    assert.equal((r.content[0] as { text: string }).text, '[reaction] Ann reacted :thumbs_up: on your message — "ship it"');
+    assert.equal((r.content[0] as { text: string }).text, 'Ann: [reaction] reacted :thumbs_up: on your message — "ship it"');
     assert.equal((r.metadata as { reaction: boolean; targetMessageId: string }).targetMessageId, '77');
     assert.equal(h.delivery.watermark('zulip:general'), undefined, 'a reaction never advances the watermark');
 
     reaction({ action: 'remove', onOwnMessage: false, messageSnippet: null });
     await until(() => h.incoming.length === 2, 'reaction removal');
     assert.deepEqual(h.incoming[1].tags, ['chat:reaction-remove']);
-    assert.equal((h.incoming[1].content[0] as { text: string }).text, '[reaction] Ann removed a reaction :thumbs_up: on message 77');
+    assert.equal((h.incoming[1].content[0] as { text: string }).text, 'Ann: [reaction] removed a reaction :thumbs_up: on message 77');
+
+    reaction({ reactorName: 'Ann [QA]\nBo' });
+    await until(() => h.incoming.length === 3, 'a reaction by a name with a bracket and a line break');
+    assert.equal((h.incoming[2].content[0] as { text: string }).text, 'Ann \\[QA] Bo: [reaction] reacted :thumbs_up: on your message — "ship it"');
 
     reaction({ emoji: 'biohazard' });
     reaction({ emoji: 'octagonal_sign', emojiCode: '1f6d1', emojiType: 'unicode_emoji' });
     await h.server.quiet();
-    assert.equal(h.incoming.length, 2);
+    assert.equal(h.incoming.length, 3);
 
     await h.host.sendRequest(method.CHANNELS_CLOSE, { channelId: 'zulip:general' });
     reaction({ emoji: 'eyes' });
@@ -4597,7 +4618,7 @@ test('an edit from a new stream arrives on its channel when the host opens it be
   });
   await until(() => h.incoming.length === 1, 'the edit on the opened channel');
   assert.equal(h.incoming[0].channelId, 'zulip:ops');
-  assert.match((h.incoming[0].content[0] as TextContent).text, /^\[edited\]/);
+  assert.match((h.incoming[0].content[0] as TextContent).text, /^Ann: \[edited\] /);
   assert.equal(h.pushed.length, 0);
   await h.close();
 });
@@ -4647,7 +4668,7 @@ test('an edit, move or deletion is as visible as its message: open channels see 
   h.adapter.change!(change());
   await until(() => h.incoming.length === 2, 'edit on the open channel');
   const edited = h.incoming[1];
-  assert.equal((edited.content[0] as { text: string }).text, '[edited] [T id=10] [#general > deploys] Ann: ship it tomorrow');
+  assert.equal((edited.content[0] as { text: string }).text, 'Ann: [edited] [T id=10] [#general > deploys] ship it tomorrow');
   assert.deepEqual(edited.tags, ['chat:edited', 'chat:ambient'], 'an ambient change is tagged ambient, so a debounced policy treats it as such');
   assert.match(edited.messageId, /^edit:10:1700000060000\.\d+$/);
   assert.equal(edited.threadId, undefined, 'a marker about a message is not the conversation');
@@ -4656,6 +4677,7 @@ test('an edit, move or deletion is as visible as its message: open channels see 
   assert.equal(meta.previousContent, 'ship it');
   assert.equal(meta.senderEmail, 'ann@example.com');
   assert.equal(meta.attributed, true);
+  assert.equal(meta.attributionHeader, 'Ann: [edited] [T id=10] [#general > deploys] ');
   assert.equal(h.delivery.watermark('zulip:general'), 10, 'a change never advances the watermark');
 
   h.adapter.change!(change({ messageId: '11', messageIds: ['11'] }));
@@ -4664,11 +4686,11 @@ test('an edit, move or deletion is as visible as its message: open channels see 
 
   h.adapter.change!(change({ messageId: '11', messageIds: ['11'], mentioned: true, content: 'ship it @Bot?' }));
   await until(() => h.incoming.length === 3, 'a newly addressing edit');
-  assert.equal((h.incoming[2].content[0] as { text: string }).text, '[edited] [T id=11] [#general > deploys] Ann (mention): ship it @Bot?');
+  assert.equal((h.incoming[2].content[0] as { text: string }).text, 'Ann: [edited] [T id=11] (mention) [#general > deploys] ship it @Bot?');
   assert.deepEqual(h.incoming[2].tags, ['chat:edited', 'chat:mention']);
   h.adapter.change!(change({ kind: 'delete', messageId: '12', messageIds: ['12'], content: null, previousContent: 'my own line', onOwnMessage: true, actorId: null }));
   await until(() => h.incoming.length === 4, 'a deletion of the bot\'s own message');
-  assert.equal((h.incoming[3].content[0] as { text: string }).text, '[deleted] [T id=12] [#general > deploys] Ann: message deleted — was: "my own line"');
+  assert.equal((h.incoming[3].content[0] as { text: string }).text, 'Ann: [deleted] [T id=12] [#general > deploys] message deleted — was: "my own line"');
   assert.deepEqual(h.incoming[3].tags, ['chat:deleted', 'chat:ambient']);
 
   h.policy.rejectIds.add('13');
@@ -4679,11 +4701,11 @@ test('an edit, move or deletion is as visible as its message: open channels see 
   await until(() => h.delivery.heldIds('zulip:general', { replayable: true }).includes(13), 'the refused message is held');
   h.adapter.change!(change({ messageId: '13', messageIds: ['13'], content: 'ship it', previousContent: 'shp it' }));
   await until(() => h.incoming.length === 5, 'an edit of a held message');
-  assert.equal((h.incoming[4].content[0] as { text: string }).text, '[edited] [T id=13] [#general > deploys] Ann: ship it');
+  assert.equal((h.incoming[4].content[0] as { text: string }).text, 'Ann: [edited] [T id=13] [#general > deploys] ship it');
 
   h.adapter.change!(change({ kind: 'move', messageIds: ['10', '8', '9'], content: null, previousContent: null, previousTopic: 'deploys', topic: 'deploys-2', actorId: '12' }));
   await until(() => h.incoming.length === 6, 'a topic move');
-  assert.equal((h.incoming[5].content[0] as { text: string }).text, '[moved] [T id=10] [#general > deploys-2] Ann: topic changed from "deploys" (3 messages) [by user 12]');
+  assert.equal((h.incoming[5].content[0] as { text: string }).text, 'Ann: [moved] [T id=10] [#general > deploys-2] topic changed from "deploys" (3 messages) [by user 12]');
   assert.deepEqual(h.incoming[5].tags, ['chat:edited', 'zulip:moved', 'chat:ambient']);
   await h.host.sendRequest(method.CHANNELS_PUBLISH, { conversationId: 'c', channelId: 'zulip:general', content: [{ type: 'text', text: 'on it' }] });
   assert.equal(h.adapter.published.length, 1);
@@ -4707,7 +4729,7 @@ test('an edit, move or deletion is as visible as its message: open channels see 
   assert.deepEqual(h.pushed[2].tags, ['chat:deleted', 'chat:mention']);
   h.adapter.change!(change({ kind: 'delete', content: null, mentioned: true, previouslyMentioned: true, actorId: null, vanished: true }));
   await until(() => h.pushed.length === 4, 'a vanished mention');
-  assert.equal((h.pushed[3].payload as { content: { text: string }[] }).content[0].text, '[deleted] [T id=10] [#general > deploys] Ann (mention): no longer visible to the bot (moved to a stream it cannot see) — was: "ship it"');
+  assert.equal((h.pushed[3].payload as { content: { text: string }[] }).content[0].text, 'Ann: [deleted] [T id=10] (mention) [#general > deploys] no longer visible to the bot (moved to a stream it cannot see) — was: "ship it"');
   assert.equal((h.pushed[3].origin as { change: string }).change, 'delete');
   await h.close();
 });
@@ -4784,7 +4806,7 @@ test('on a closed channel, an edit that newly addresses the bot in a message the
     assert.equal(originOf(push).topic, 'deploys');
     assert.match(push.eventId, /^zulip_edit_20_1700000060000\.\d+$/);
     assert.equal(push.timestamp, new Date(1_700_000_060_000).toISOString());
-    assert.equal(pushedText(push), '[T id=20] [#general > deploys] Ann (mention): ship it @Bot (edited)');
+    assert.equal(pushedText(push), 'Ann: [T id=20] (mention) [#general > deploys] ship it @Bot (edited)');
     assert.equal(h.delivery.watermark('zulip:general'), watermark, 'no watermark moves');
     assert.deepEqual(h.delivery.heldIds('zulip:general'), [19], 'no id is held or released');
   } finally { await h.close(); }
@@ -4871,7 +4893,7 @@ test('a quote reply that an edit newly addresses the bot with is pushed as a rep
     await until(() => h.pushed.length === 3, 'an author with no email');
     assert.deepEqual(h.pushed.map((p) => p.tags), [['chat:reply', 'chat:from-human'], ['chat:mention', 'chat:from-bot'], ['chat:mention']]);
     assert.deepEqual(h.pushed.map((p) => originOf(p).messageId), ['24', '25', '26']);
-    assert.equal(pushedText(h.pushed[0]), '[T id=24] [#general > deploys] Ann: ship it, as you said (edited)');
+    assert.equal(pushedText(h.pushed[0]), 'Ann: [T id=24] [#general > deploys] ship it, as you said (edited)');
     assert.equal(originOf(h.pushed[0]).isReplyToBot, true);
     assert.equal(originOf(h.pushed[0]).isExplicitMention, false);
   } finally { await h.close(); }
@@ -4885,7 +4907,7 @@ test('an edit that newly addresses the bot and moves the message to another topi
     await until(() => h.pushed.length === 1, 'the edit with a topic move');
     assert.equal(originOf(h.pushed[0]).messageId, '27');
     assert.equal(originOf(h.pushed[0]).topic, 'releases');
-    assert.equal(pushedText(h.pushed[0]), '[T id=27] [#general > releases] Ann (mention): ship it @Bot (edited) [moved from topic "deploys"]');
+    assert.equal(pushedText(h.pushed[0]), 'Ann: [T id=27] (mention) [#general > releases] ship it @Bot (edited) [moved from topic "deploys"]');
     h.adapter.change!(addsMention(28, { leftChannel: true }));
     await until(() => h.pushed.length === 2, 'the edit with a move to another stream');
     assert.match(String(originOf(h.pushed[1]).messageId), /^edit:28:/);
@@ -4899,7 +4921,7 @@ test('a message that another user\'s edit newly addresses the bot in is pushed n
     h.adapter.change!(addsMention(29, { actorId: '12' }));
     await until(() => h.pushed.length === 1, 'the edit');
     assert.equal(originOf(h.pushed[0]).messageId, '29');
-    assert.equal(pushedText(h.pushed[0]), '[T id=29] [#general > deploys] Ann (mention): ship it @Bot (edited) [by user 12]');
+    assert.equal(pushedText(h.pushed[0]), 'Ann: [T id=29] (mention) [#general > deploys] ship it @Bot (edited) [by user 12]');
   } finally { await h.close(); }
 });
 
@@ -4921,7 +4943,7 @@ test('after an edit newly addresses the bot in a message, the next edit of it go
     await until(() => h.pushed.length === 2, 'both edits');
     assert.deepEqual(h.pushed.map((p) => String(originOf(p).messageId).replace(/:.*$/, '')), ['31', 'edit']);
     assert.notEqual(h.pushed[0].eventId, h.pushed[1].eventId);
-    assert.equal(pushedText(h.pushed[1]), '[edited] [T id=31] [#general > deploys] Ann (mention): ship it today @Bot');
+    assert.equal(pushedText(h.pushed[1]), 'Ann: [edited] [T id=31] (mention) [#general > deploys] ship it today @Bot');
   } finally { await h.close(); }
 });
 
@@ -7542,7 +7564,7 @@ test('an accepted ambient message deleted on an open channel gives its line whil
   assert.equal(h.delivery.watermark('zulip:general'), 15, 'the refused holds keep the watermark below them');
   changeTo(h, { kind: 'delete', messageId: '20', messageIds: ['20'], content: null, previousContent: 'msg 20', actorId: null });
   await h.server.quiet();
-  assert.ok(h.incoming.some((m) => (m.content[0] as { text: string }).text.startsWith('[deleted] [T id=20]')), 'the deletion of 20 reaches the host');
+  assert.ok(h.incoming.some((m) => (m.content[0] as { text: string }).text.startsWith('Ann: [deleted] [T id=20]')), 'the deletion of 20 reaches the host');
   await h.close();
 });
 
@@ -7592,7 +7614,7 @@ for (const [where, filters] of [['that is muted', { mutedStreams: ['aaa'] }], ['
       await until(() => h.delivery.watermark('zulip:general') === 2, 'delivered');
       changeTo(h, { messageIds: ['2'], previousTopic: 'deploys', topic: 'elsewhere', movedToChannelId: 'zulip:aaa', leftChannel: true });
       await h.server.quiet();
-      const line = h.incoming.find((m) => (m.content[0] as { text: string }).text.startsWith('[moved]'));
+      const line = h.incoming.find((m) => (m.content[0] as { text: string }).text.startsWith('Ann: [moved] '));
       assert.ok(line, 'the move has its line');
       assert.doesNotMatch((line.content[0] as { text: string }).text, /aaa/, `the line names no stream ${where}`);
       assert.match((line.content[0] as { text: string }).text, /another stream/);

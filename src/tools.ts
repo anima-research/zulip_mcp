@@ -458,7 +458,7 @@ export const toolDefinitions: ToolDefinition[] = [
       "the most recent messages. Use `before` (a message id) to scroll further back — pass the id of " +
       "the oldest message you have seen to page backwards. Use `after` (a message id) to fetch only " +
       "messages newer than a given point. Message ids are realm-global and increase over time, so " +
-      "they work as cursors across streams and topics. Each line leads with the id so you can " +
+      "they work as cursors across streams and topics. Each line carries the id so you can " +
       "fetch_around(id) for more context.",
     inputSchema: {
       type: "object",

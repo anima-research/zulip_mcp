@@ -43,7 +43,7 @@ import { agentLineTimeFormatter } from './timezone.js';
 import { CapabilityGrant } from './grant.js';
 import { StateTracker } from './state.js';
 import type { ChangeEntry, IncomingEntry, MessageChangeEvent, PlatformAdapter, PlatformSystemEvent, ReactionEvent } from './platforms/adapter.js';
-import { messageLineHead } from './message-line.js';
+import { authorField, messageLineHead } from './message-line.js';
 import { CHAT_TAGS } from '@animalabs/mcpl-core';
 import type { ReactionSummary } from './history.js';
 import { toolDefinitions } from './tools.js';
@@ -1024,10 +1024,12 @@ export class ZulipMcplServer {
 
     if (meta.isDM === true && this.delivery.watermark(key) === undefined) {
       const authorId = message.author.id;
+      // Last: a host may put the author before the first text, and the
+      // message's own line already begins with it.
       const note = `<system>Direct message from ${message.author.name} (user id ${authorId}). ` +
         `To reply, use send_dm(["${authorId}"]) or publish to channel ${this.ids.channelIdOf(key)}. ` +
         `DMs always reach you; there is nothing to subscribe to.</system>`;
-      message = { ...message, content: [{ type: 'text', text: note }, ...message.content] };
+      message = { ...message, content: [...message.content, { type: 'text', text: note }] };
     }
 
     ctx.decide(id);
@@ -2227,7 +2229,7 @@ export class ZulipMcplServer {
     const verb = ev.action === 'add' ? 'reacted' : 'removed a reaction';
     const target = ev.onOwnMessage ? 'your message' : `message ${ev.messageId}`;
     const quoted = ev.messageSnippet ? ` — "${ev.messageSnippet}"` : '';
-    const line = `[reaction] ${ev.reactorName} ${verb} :${ev.emoji}: on ${target}${quoted}`;
+    const line = `${authorField(ev.reactorName)}: [reaction] ${verb} :${ev.emoji}: on ${target}${quoted}`;
     const message: KeyedMessage = {
       key: ev.key,
       messageId: `reaction:${ev.action}:${ev.messageId}:${ev.reactorId}:${ev.timestamp.getTime()}`,
@@ -2305,6 +2307,7 @@ export class ZulipMcplServer {
       topic: ev.topic,
       author: ev.authorName ?? 'unknown author',
       mentioned: ev.mentioned,
+      change: ev.kind === 'delete' ? 'deleted' : ev.kind === 'move' ? 'moved' : 'edited',
     });
     const others = ev.messageIds.length > 1 ? ` (${ev.messageIds.length} messages)` : '';
     const byOther = ev.actorId !== null && ev.actorId !== ev.authorId ? ` [by user ${ev.actorId}]` : '';
@@ -2323,13 +2326,13 @@ export class ZulipMcplServer {
     }
     let line: string;
     if (ev.kind === 'edit') {
-      line = `[edited] ${head}${ev.content ?? ''}${fromTopic}${byOther}`;
+      line = `${head}${ev.content ?? ''}${fromTopic}${byOther}`;
     } else if (ev.kind === 'move') {
-      line = `[moved] ${head}topic changed${ev.previousTopic !== null ? ` from "${ev.previousTopic}"` : ''}${movedTo}${others}${byOther}`;
+      line = `${head}topic changed${ev.previousTopic !== null ? ` from "${ev.previousTopic}"` : ''}${movedTo}${others}${byOther}`;
     } else if (ev.vanished) {
-      line = `[deleted] ${head}no longer visible to the bot (moved to a stream it cannot see)${others}${wasQuoted}`;
+      line = `${head}no longer visible to the bot (moved to a stream it cannot see)${others}${wasQuoted}`;
     } else {
-      line = `[deleted] ${head}message deleted${others}${wasQuoted}`;
+      line = `${head}message deleted${others}${wasQuoted}`;
     }
     const tag = ev.kind === 'delete' ? CHAT_TAGS.deleted : CHAT_TAGS.edited;
     const message: KeyedMessage = {
@@ -2367,7 +2370,7 @@ export class ZulipMcplServer {
         isDM: ev.isDM,
         onOwnMessage: ev.onOwnMessage,
         attributed: true,
-        attributionHeader: `[${ev.kind === 'delete' ? 'deleted' : ev.kind === 'move' ? 'moved' : 'edited'}] ${head}`,
+        attributionHeader: head,
       },
     };
     if (open) {
