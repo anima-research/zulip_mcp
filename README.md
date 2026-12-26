@@ -595,15 +595,19 @@ the bot, not a quote-only reply; a direct message says `[DM]` instead. The
 mark stands before the place, where message text can't imitate it. A change
 or a reaction names its kind right after the author. The attachment note and
 inlined images follow the message. On a new DM a `<system>` note from the
-server comes last and says how to reply.
+server comes last and says how to reply. It gives the sender's user id, not
+the name, which the sender can choose.
 
 The line begins with `Author: ` because agent-framework puts that before a
 channel message that doesn't begin with it, and so the name shows once.
 Header fields are folded onto one line. A `[` in an author's name is written
 `\[`, so the first `[` without a backslash starts the header. On
 agent-framework such a name still shows twice, and the first copy, which the
-host adds, is not escaped. A topic is not escaped, since agents copy it, so one
-containing `] ` reads ambiguously.
+host adds, is not escaped. The text then no longer starts with
+`attributionHeader`, so for these names a host can't strip that prefix either
+([agent-framework#1140](https://github.com/anima-research/agent-framework/issues/1140)).
+A topic is not escaped, since agents copy it, so one containing `] ` reads
+ambiguously.
 
 The backscroll returned on `channels/open` is not prefixed: the host hands
 it to the agent as the `channel_open` tool result, JSON that already shows

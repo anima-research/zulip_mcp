@@ -438,15 +438,15 @@ test('a save after a failed load whose file is gone by then writes the state, wi
   });
 });
 
-// https://github.com/anima-research/agent-framework/blob/main/src/author-presentation.ts
-function asHostShows(m: KeyedMessage): string {
+// https://github.com/anima-research/agent-framework/blob/v0.38.0/src/author-presentation.ts#L33-L59
+function rawNameHalfOfHostRule(m: KeyedMessage): string {
   const { text } = m.content.find((c) => c.type === 'text') as { text: string };
   const { name } = m.author;
   return text.startsWith(`${name}:`) && ['', ' ', '\n'].includes(text.charAt(name.length + 1)) ? text : `${name}: ${text}`;
 }
 
 test('a host that puts the author before a channel message shows the name once', () => {
-  const shown = (over: Partial<KeyedMessage>) => asHostShows(attributeMessage(incoming(over), 'qa', () => 'T'));
+  const shown = (over: Partial<KeyedMessage>) => rawNameHalfOfHostRule(attributeMessage(incoming(over), 'qa', () => 'T'));
   assert.equal(shown({}), 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router] @Knowledge Resident do you have the same issue');
   assert.equal(shown({ content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }] }), 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router]');
   assert.equal(shown({ author: { id: '1', name: 'Ann: QA (she/her)' } }).match(/Ann: QA/g)?.length, 1);

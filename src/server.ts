@@ -43,7 +43,7 @@ import { agentLineTimeFormatter } from './timezone.js';
 import { CapabilityGrant } from './grant.js';
 import { StateTracker } from './state.js';
 import type { ChangeEntry, IncomingEntry, MessageChangeEvent, PlatformAdapter, PlatformSystemEvent, ReactionEvent } from './platforms/adapter.js';
-import { authorField, messageLineHead } from './message-line.js';
+import { authorField, headerField, messageLineHead } from './message-line.js';
 import { CHAT_TAGS } from '@animalabs/mcpl-core';
 import type { ReactionSummary } from './history.js';
 import { toolDefinitions } from './tools.js';
@@ -1026,7 +1026,7 @@ export class ZulipMcplServer {
       const authorId = message.author.id;
       // Last: a host may put the author before the first text, and the
       // message's own line already begins with it.
-      const note = `<system>Direct message from ${message.author.name} (user id ${authorId}). ` +
+      const note = `<system>Direct message from user id ${authorId}. ` +
         `To reply, use send_dm(["${authorId}"]) or publish to channel ${this.ids.channelIdOf(key)}. ` +
         `DMs always reach you; there is nothing to subscribe to.</system>`;
       message = { ...message, content: [...message.content, { type: 'text', text: note }] };
@@ -2316,7 +2316,8 @@ export class ZulipMcplServer {
     const hearsDestination = ev.movedToKey !== null && !this.isMuted(ev.movedToKey) && this.isAllowed(ev.movedToKey);
     const movedToChannelId = hearsDestination ? destinationId : null;
     const movedTo = movedToChannelId ? ` (now in ${movedToChannelId})` : destinationId ? ' (now in another stream)' : '';
-    const fromTopic = ev.previousTopic !== null ? ` [moved from topic "${ev.previousTopic}"${movedTo}]` : (movedTo ? ` [moved${movedTo}]` : '');
+    const previousTopic = ev.previousTopic !== null ? headerField(ev.previousTopic) : null;
+    const fromTopic = previousTopic !== null ? ` [moved from topic "${previousTopic}"${movedTo}]` : (movedTo ? ` [moved${movedTo}]` : '');
     // Zulip's edit time has one-second resolution and the host dedupes
     // pushes by eventId: a counter keeps two edits within a second apart.
     const stamp = `${ev.timestamp.getTime()}.${++this.changeSeq}`;
@@ -2328,7 +2329,7 @@ export class ZulipMcplServer {
     if (ev.kind === 'edit') {
       line = `${head}${ev.content ?? ''}${fromTopic}${byOther}`;
     } else if (ev.kind === 'move') {
-      line = `${head}topic changed${ev.previousTopic !== null ? ` from "${ev.previousTopic}"` : ''}${movedTo}${others}${byOther}`;
+      line = `${head}topic changed${previousTopic !== null ? ` from "${previousTopic}"` : ''}${movedTo}${others}${byOther}`;
     } else if (ev.vanished) {
       line = `${head}no longer visible to the bot (moved to a stream it cannot see)${others}${wasQuoted}`;
     } else {
