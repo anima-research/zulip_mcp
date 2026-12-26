@@ -189,7 +189,7 @@ are likely to touch:
 | `ZULIP_SUPPRESSED_REACTIONS_BASELINE` | `DISCORD_SUPPRESSED_REACTIONS_BASELINE` | Host-owned reaction markers withheld from the model; re-read every start, never persisted (connectome-host injects the `DISCORD_` name into every MCPL child) |
 | `ZULIP_CATCHUP_LIMIT` | 3000 | Per-channel ceiling for catch-up and gap recovery (max 10000). For an always-open desk channel a few hundred is plenty |
 | `ZULIP_MISSED_BLOCK_MAX_CHARS` | 40000 | Size cap on one `<missed>` block; the oldest lines are elided with a `fetch_history` pointer |
-| `ZULIP_ATTRIBUTE_DELIVERY` | true | Prefix live, pushed and recovered bodies with `[time id=N] [#stream > topic] Author: `; `false` for a host that renders the structured fields itself (see *What the model reads*) |
+| `ZULIP_ATTRIBUTE_DELIVERY` | true | Prefix live, pushed and recovered bodies with `Author: [time id=N] [#stream > topic] `; `false` for a host that renders the structured fields itself (see *What the model reads*) |
 | `ZULIP_BACKSCROLL_DEFAULT`, `ZULIP_BACKSCROLL_CHANNELS` | 500 | History cap on `channels/open`, per stream as `general:50,dev:200` |
 | `ZULIP_INLINE_IMAGES`, `ZULIP_INLINE_IMAGES_MAX`, `ZULIP_ATTACHMENT_INLINE_MAX_BYTES` | true, 4, 5120 | Attachment inlining on live delivery |
 | `ZULIP_UPLOAD_ROOTS` | — | Named directories local-file attachments may come from, `notes=./notes,out=/srv/out`. Unset: local files refused, base64 only |
@@ -289,9 +289,9 @@ an open channel, or of the bot's own message, surfaces on that channel as
 one line in the shared shape, carrying the message's own id:
 
 ```
-[edited] [10:42 id=77] [#general > deploys] Ann: ship it tomorrow
-[moved] [10:43 id=77] [#general > deploys-2] Ann: topic changed from "deploys" (3 messages) [by user 12]
-[deleted] [10:44 id=77] [#general > deploys-2] Ann: message deleted — was: "ship it tomorrow"
+Ann: [edited] [10:42 id=77] [#general > deploys] ship it tomorrow
+Ann: [moved] [10:43 id=77] [#general > deploys-2] topic changed from "deploys" (3 messages) [by user 12]
+Ann: [deleted] [10:44 id=77] [#general > deploys-2] message deleted — was: "ship it tomorrow"
 ```
 
 On a closed channel only an addressed change is pushed — the mention the
@@ -572,7 +572,7 @@ unread tools), `channel_missed`, `mute_channel` / `unmute_channel`,
 `set_reaction_visibility`, `filters_get` / `filters_update`, `refresh_channels`.
 
 Message ids are realm-global and monotonic, which makes them cursors: every
-history line, `<missed>` block, and incoming message leads with one so the
+history line, `<missed>` line, and incoming message carries one so the
 agent can `fetch_around` it.
 
 **What the model reads.** A delivered message carries its author, topic and
@@ -584,20 +584,35 @@ after a gap or a refused batch, the `<missed>` catch-up block, the recent
 history injected before inference, and `fetch_history` / `fetch_around`:
 
 ```
-[2026-09-14T11:42:52+03:00 id=17206924] [#qa > router] Mykhailo Buialo (mention): do you have the same issue
-[2026-09-14T11:42:52+03:00 id=17206925] [DM] Bo: hey, got a minute?
+Mykhailo Buialo: [2026-09-14T11:42:52+03:00 id=17206924] (mention) [#qa > router] do you have the same issue
+Bo: [2026-09-14T11:42:52+03:00 id=17206925] [DM] hey, got a minute?
 ```
 
 The time follows `AGENT_TIMEZONE` / `AGENT_TIMESTAMP_STYLE`; `full` drops its
 `[Zone]` suffix on these lines (the offset fixes the instant), and `none`
 keeps the id. `(mention)` marks a stream message that Zulip says mentions
-the bot, not a quote-only reply; a direct message says `[DM]` instead. The reply affordance on a new DM precedes
-the line; the attachment note and inlined images follow it. Header fields are
-folded onto one line but not escaped, so a topic containing `]: ` reads
-ambiguously to a regex. The backscroll returned on `channels/open` is not
-prefixed: the host hands it to the agent as the `channel_open` tool result,
-JSON that already shows each message's author and topic. The legacy
-`get_channel_history` / `get_unread_messages` formats are unchanged.
+the bot, not a quote-only reply; a direct message says `[DM]` instead. The
+mark stands before the place, where message text can't imitate it. A change
+or a reaction names its kind right after the author. The attachment note and
+inlined images follow the message. On a new DM a `<system>` note from the
+server comes last and says how to reply. It gives the sender's user id, not
+the name, which the sender can choose.
+
+The line begins with `Author: ` because agent-framework puts that before a
+channel message that doesn't begin with it, and so the name shows once.
+Header fields are folded onto one line. A `[` in an author's name is written
+`\[`, so the first `[` without a backslash starts the header. On
+agent-framework such a name still shows twice, and the first copy, which the
+host adds, is not escaped. The text then no longer starts with
+`attributionHeader`, so for these names a host can't strip that prefix either
+([agent-framework#1140](https://github.com/anima-research/agent-framework/issues/1140)).
+A topic is not escaped, since agents copy it, so one containing `] ` reads
+ambiguously.
+
+The backscroll returned on `channels/open` is not prefixed: the host hands
+it to the agent as the `channel_open` tool result, JSON that already shows
+each message's author and topic. The legacy `get_channel_history` /
+`get_unread_messages` formats are unchanged.
 
 **Hosts that render provenance themselves.** A prefixed message is stamped
 `attributed: true` with `attributionHeader` (the exact prefix added) in its
@@ -617,10 +632,10 @@ is not merged.
 
 **Gate filters see the prefix.** agent-framework's wake gate matches a
 policy's `match.filter` (substring or regex) against the joined text of the
-message, which now starts with the line head. A pattern anchored with `^` on
+message, which starts with the line head. A pattern anchored with `^` on
 the body stops matching, and a keyword that also appears in a stream, topic
 or author name matches every message there. Anchor on the body after the
-head (`\] [^:]*: pattern`), or match on channel, scope or tags instead.
+head (`\] pattern`), or match on channel, scope or tags instead.
 
 ## State on disk
 

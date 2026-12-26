@@ -1,5 +1,5 @@
 - Delivered messages name their author, place and id in the body the model
-  reads: `[<time> id=N] [#stream > topic] Author (mention): text` (`[DM]`
+  reads: `Author: [<time> id=N] (mention) [#stream > topic] text` (`[DM]`
   for direct messages) on `channels/incoming`, `push/event` and messages
   recovered onto an open channel. agent-framework's context strategies
   render only the content blocks, so a mention used to arrive as bare text

@@ -96,12 +96,12 @@ test('fetchContext injects nothing for a stream outside the allowlist, and only 
   assert.equal(calls.retrieve.length, 0, 'not even fetched');
   const injection = await adapter.fetchContext(dmKey([7, 42]), undefined, 5);
   assert.ok(injection);
-  assert.match(injection!.content, /Bo: m5/);
+  assert.match(injection!.content, /Bo: .*m5/);
   const timed = new ZulipAdapter(client, { selfUserId: SELF, sessionId: 's' }, { filters: onlyDev, formatTime: () => 'T', directory: directoryOf() });
   const lines = (await timed.fetchContext(dmKey([7, 42]), undefined, 5))!.content.split('\n');
-  assert.deepEqual(lines.slice(1), ['[T id=5] [DM] Bo: m5', '[T id=6] [DM] Bot: m6'], 'injected history uses the shared line shape, ids included');
-  assert.match(injection!.content, /Bot: m6/, 'the bot\'s own turns stay in context');
-  assert.doesNotMatch(injection!.content, /Ann: m4/);
+  assert.deepEqual(lines.slice(1), ['Bo: [T id=5] [DM] m5', 'Bot: [T id=6] [DM] m6'], 'injected history uses the shared line shape, ids included');
+  assert.match(injection!.content, /Bot: .*m6/, 'the bot\'s own turns stay in context');
+  assert.doesNotMatch(injection!.content, /m4/);
 });
 
 test('fetchContext gives its injection at beforeUser, or at the position the adapter was built with', async () => {

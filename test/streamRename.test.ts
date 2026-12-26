@@ -319,7 +319,7 @@ scenario('3. a stream whose reactions are visible, renamed, keeps them visible: 
   const r = realm({ 17: 'general', 18: 'random' });
   writeFilters(dir, { reactionChannels: ['zulip:general', 'zulip:random'] });
   const run = await start(r, dir);
-  const reactionOn = (messageId: number) => run.pushed.find((p) => payloadText(p).includes(`[reaction] Ann reacted :thumbs_up: on message ${messageId}`));
+  const reactionOn = (messageId: number) => run.pushed.find((p) => payloadText(p).includes(`Ann: [reaction] reacted :thumbs_up: on message ${messageId}`));
   try {
     const before = r.post(17, 'before the rename');
     r.react(before, 'thumbs_up', '1f44d');
@@ -1479,7 +1479,7 @@ scenario("60. a reaction to a new stream's first message, on a channel set to sh
     r.streams.set(30, 'north');
     const first = r.post(30, '@bot one', { mentioned: true });
     r.react(first, 'thumbs_up', '1f44d');
-    const reaction = () => run.pushed.findIndex((p) => payloadText(p).includes(`[reaction] Ann reacted :thumbs_up: on message ${first}`));
+    const reaction = () => run.pushed.findIndex((p) => payloadText(p).includes(`Ann: [reaction] reacted :thumbs_up: on message ${first}`));
     await until(() => reaction() >= 0, 'the reaction');
     const message = run.pushed.findIndex((p) => origin(p).messageId === String(first));
     assert.ok(message >= 0 && message < reaction(), 'the message reaches the host before its reaction');
@@ -1501,7 +1501,7 @@ scenario("64. a message's move to another stream waits in its busy lane, and a r
     const marker = r.post(18, '@bot after the reaction', { mentioned: true });
     await until(() => named(run, marker), 'an event read after the reaction');
     release();
-    const reaction = () => run.pushed.find((p) => payloadText(p).includes(`[reaction] Ann reacted :thumbs_up: on message ${moved}`));
+    const reaction = () => run.pushed.find((p) => payloadText(p).includes(`Ann: [reaction] reacted :thumbs_up: on message ${moved}`));
     await until(() => reaction() !== undefined, 'the reaction');
     assert.equal(origin(reaction()!).mcplChannelId, 'zulip:dev');
     await run.server.quiet();
@@ -1710,7 +1710,7 @@ scenario("70. an edit applied to a waiting message reaches the cache: a reaction
     release();
     await until(() => named(run, edited), 'the edited mention');
     r.react(edited, 'thumbs_up', '1f44d');
-    const reaction = () => run.pushed.find((p) => payloadText(p).includes(`[reaction] Ann reacted :thumbs_up: on message ${edited}`));
+    const reaction = () => run.pushed.find((p) => payloadText(p).includes(`Ann: [reaction] reacted :thumbs_up: on message ${edited}`));
     await until(() => reaction() !== undefined, 'the reaction');
     assert.match(payloadText(reaction()!), /second words/);
     assert.doesNotMatch(payloadText(reaction()!), /first words/);
@@ -1739,7 +1739,7 @@ scenario('71. under a disabled zulip.messaging, an edit runs after an older edit
     await run.host.sendRequest(method.FEATURE_SETS_UPDATE, { effectiveCapabilities: GRANT });
     await run.server.quiet();
     r.react(had, 'thumbs_up', '1f44d');
-    const reaction = () => run.pushed.find((p) => payloadText(p).includes(`[reaction] Ann reacted :thumbs_up: on message ${had}`));
+    const reaction = () => run.pushed.find((p) => payloadText(p).includes(`Ann: [reaction] reacted :thumbs_up: on message ${had}`));
     await until(() => reaction() !== undefined, 'the reaction');
     assert.match(payloadText(reaction()!), /third words/);
     assert.equal(pushesAbout(run, 'edit', had).length, 1, "only the older edit's line, from before the disable");

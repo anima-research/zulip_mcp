@@ -203,8 +203,8 @@ test('renderMissedBlock leads with ids, flags mentions, and reports counts by re
   }).text;
   const lines = block.split('\n');
   assert.equal(lines[0], '<missed stream="#general" channelId="zulip:general" count="1" lines="3" reason="mention">');
-  assert.equal(lines[1], '[12:00 id=1] [#general > topic-a] Ann: context');
-  assert.equal(lines[2], '[12:00 id=2] [#general > topic-a] Ann (mention): ping [attachments: shot.png]');
+  assert.equal(lines[1], 'Ann: [12:00 id=1] [#general > topic-a] context');
+  assert.equal(lines[2], 'Ann: [12:00 id=2] (mention) [#general > topic-a] ping [attachments: shot.png]');
   assert.equal(lines[4], '</missed>');
 
   const backscroll = renderMissedBlock(views, {
@@ -215,7 +215,7 @@ test('renderMissedBlock leads with ids, flags mentions, and reports counts by re
     formatTime: () => '',
   }).text;
   assert.match(backscroll, /^<missed stream="#general" channelId="zulip:general" count="3" reason="backscroll">/);
-  assert.match(backscroll, /\n\[id=1\] /, 'an empty timestamp leaves the id alone');
+  assert.match(backscroll, /\nAnn: \[id=1\] /, 'an empty timestamp leaves the id alone');
 });
 
 test('renderMissedBlock elides the oldest lines over budget and points at what lies beyond', () => {
@@ -229,7 +229,7 @@ test('renderMissedBlock elides the oldest lines over budget and points at what l
   assert.match(lines[0], /elided="\d+"/);
   assert.match(lines[0], /truncated="true"/);
   assert.match(lines[1], /^\[\d+ earlier line\(s\) elided \(ids 1–\d+\).*fetch_history\(channel="zulip:general", before=\d+\)/);
-  assert.match(lines[2], /^\[id=\d+\] /);
+  assert.match(lines[2], /^Ann: \[id=\d+\] /);
   assert.match(lines[lines.length - 1], /^<\/missed>$/);
   assert.match(lines[lines.length - 2], /catch-up ceiling was reached.*after=50/);
   assert.ok(block.includes('[id=50]'), 'the newest line survives');
@@ -257,7 +257,7 @@ test('renderMissedBlock: the budget is a hard cap on the whole block, one long l
     streamName: 'general', channelId: 'zulip:general', reason: 'mention', count: 1, formatTime: () => '', maxChars: 1000,
   }).text;
   assert.ok(huge.length <= 1000, `block is ${huge.length} chars`);
-  assert.match(huge, /^<missed stream="#general" channelId="zulip:general" count="1" lines="1" reason="mention">\n\[id=7\] \[#general > topic-a\] Ann \(mention\): z+ … \[line cut to fit the catch-up budget — fetch_around\(7\) has the whole message\]\n<\/missed>$/);
+  assert.match(huge, /^<missed stream="#general" channelId="zulip:general" count="1" lines="1" reason="mention">\nAnn: \[id=7\] \(mention\) \[#general > topic-a\] z+ … \[line cut to fit the catch-up budget — fetch_around\(7\) has the whole message\]\n<\/missed>$/);
 });
 
 function incoming(over: Partial<KeyedMessage> = {}): KeyedMessage {
@@ -276,30 +276,30 @@ function incoming(over: Partial<KeyedMessage> = {}): KeyedMessage {
 
 test('attributeMessage renders who/where/when into the body in the fetch_history line shape, and keeps the fields', () => {
   const out = attributeMessage(incoming(), 'qa', () => '2026-09-14T08:42:52Z');
-  assert.equal((out.content[0] as { text: string }).text, '[2026-09-14T08:42:52Z id=17206924] [#qa > router] Mykhailo Buialo (mention): @Knowledge Resident do you have the same issue');
+  assert.equal((out.content[0] as { text: string }).text, 'Mykhailo Buialo: [2026-09-14T08:42:52Z id=17206924] (mention) [#qa > router] @Knowledge Resident do you have the same issue');
   assert.deepEqual(out.author, { id: '760', name: 'Mykhailo Buialo' });
   assert.equal(out.threadId, 'router');
   assert.equal((out.metadata as { topic: string }).topic, 'router');
   assert.equal((out.metadata as { attributed: boolean }).attributed, true);
-  assert.equal((out.metadata as { attributionHeader: string }).attributionHeader, '[2026-09-14T08:42:52Z id=17206924] [#qa > router] Mykhailo Buialo (mention): ', 'the exact prefix, so a host can strip it');
+  assert.equal((out.metadata as { attributionHeader: string }).attributionHeader, 'Mykhailo Buialo: [2026-09-14T08:42:52Z id=17206924] (mention) [#qa > router] ', 'the exact prefix, so a host can strip it');
   assert.equal((out.content[0] as { text: string }).text.startsWith((out.metadata as { attributionHeader: string }).attributionHeader), true);
 
-  assert.equal((attributeMessage(incoming({ metadata: { topic: 'router', mentioned: false } }), 'qa', () => 'T').content[0] as { text: string }).text.startsWith('[T id=17206924] [#qa > router] Mykhailo Buialo: @'), true);
+  assert.equal((attributeMessage(incoming({ metadata: { topic: 'router', mentioned: false } }), 'qa', () => 'T').content[0] as { text: string }).text.startsWith('Mykhailo Buialo: [T id=17206924] [#qa > router] @'), true);
   const dm = attributeMessage(incoming({ key: dmKey([760]), threadId: undefined, metadata: { isDM: true, mentioned: false }, content: [{ type: 'text', text: 'hi' }] }), null, () => 'T');
-  assert.equal((dm.content[0] as { text: string }).text, '[T id=17206924] [DM] Mykhailo Buialo: hi');
+  assert.equal((dm.content[0] as { text: string }).text, 'Mykhailo Buialo: [T id=17206924] [DM] hi');
 });
 
 test('attributeMessage: no timestamp style, attachments after the body, image-only content, and idempotence', () => {
   const none = attributeMessage(incoming(), 'qa', () => '');
-  assert.equal((none.content[0] as { text: string }).text.startsWith('[id=17206924] [#qa > router]'), true, 'AGENT_TIMESTAMP_STYLE=none drops the time, not the id');
+  assert.equal((none.content[0] as { text: string }).text.startsWith('Mykhailo Buialo: [id=17206924] (mention) [#qa > router]'), true, 'AGENT_TIMESTAMP_STYLE=none drops the time, not the id');
 
   const withNote = attributeMessage(incoming({ content: [{ type: 'text', text: 'see file' }, { type: 'text', text: '[attachments: 1]\n- a.pdf' }] }), 'qa', () => 'T');
-  assert.equal((withNote.content[0] as { text: string }).text, '[T id=17206924] [#qa > router] Mykhailo Buialo (mention): see file');
+  assert.equal((withNote.content[0] as { text: string }).text, 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router] see file');
   assert.equal((withNote.content[1] as { text: string }).text, '[attachments: 1]\n- a.pdf', 'the note is untouched');
 
   const imageOnly = attributeMessage(incoming({ content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }] }), 'qa', () => 'T');
-  assert.equal((imageOnly.content[0] as { text: string }).text, '[T id=17206924] [#qa > router] Mykhailo Buialo (mention):');
-  assert.equal((imageOnly.metadata as { attributionHeader: string }).attributionHeader, '[T id=17206924] [#qa > router] Mykhailo Buialo (mention):', 'the recorded prefix is what was inserted');
+  assert.equal((imageOnly.content[0] as { text: string }).text, 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router]');
+  assert.equal((imageOnly.metadata as { attributionHeader: string }).attributionHeader, 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router]', 'the recorded prefix is what was inserted');
   assert.equal(imageOnly.content[1].type, 'image');
 
   const original = incoming();
@@ -309,7 +309,7 @@ test('attributeMessage: no timestamp style, attachments after the body, image-on
   assert.equal((original.metadata as { attributed?: boolean }).attributed, undefined);
 
   const bad = attributeMessage(incoming({ timestamp: 'not-a-date' }), 'qa', () => { throw new Error('must not format an invalid date'); });
-  assert.equal((bad.content[0] as { text: string }).text.startsWith('[id=17206924] '), true, 'an unparseable timestamp drops the time, not the message');
+  assert.equal((bad.content[0] as { text: string }).text.startsWith('Mykhailo Buialo: [id=17206924] '), true, 'an unparseable timestamp drops the time, not the message');
 });
 
 test('renderMissedBlock on a DM conversation renders [DM] lines, with no mention mark though every DM line is selected as addressed', () => {
@@ -324,7 +324,7 @@ test('renderMissedBlock on a DM conversation renders [DM] lines, with no mention
   const views = [viewOf(dmMsg(1, 'hey')), viewOf(dmMsg(2, 'you there?'))];
   assert.equal(views[0].isDM, true, 'selection still treats a DM as addressed');
   const block = renderMissedBlock(views, { streamName: 'DM: Bo', channelId: 'zulip:dm:42', reason: 'mention', count: 2, formatTime: () => 'T' }).text;
-  assert.deepEqual(block.split('\n').slice(1, 3), ['[T id=1] [DM] Bo: hey', '[T id=2] [DM] Bo: you there?']);
+  assert.deepEqual(block.split('\n').slice(1, 3), ['Bo: [T id=1] [DM] hey', 'Bo: [T id=2] [DM] you there?']);
 });
 
 test('a state file as main writes it, saved before a stream list fills the directory, keeps its entries for the next start', async () => {
@@ -436,4 +436,30 @@ test('a save after a failed load whose file is gone by then writes the state, wi
     assert.deepEqual(readdirSync(dir), ['s1.delivery.json']);
     assert.equal(JSON.parse(readFileSync(path, 'utf-8')).watermarks['zulip:general'], 7);
   });
+});
+
+// https://github.com/anima-research/agent-framework/blob/v0.38.0/src/author-presentation.ts#L33-L59
+function rawNameHalfOfHostRule(m: KeyedMessage): string {
+  const { text } = m.content.find((c) => c.type === 'text') as { text: string };
+  const { name } = m.author;
+  return text.startsWith(`${name}:`) && ['', ' ', '\n'].includes(text.charAt(name.length + 1)) ? text : `${name}: ${text}`;
+}
+
+test('a host that puts the author before a channel message shows the name once', () => {
+  const shown = (over: Partial<KeyedMessage>) => rawNameHalfOfHostRule(attributeMessage(incoming(over), 'qa', () => 'T'));
+  assert.equal(shown({}), 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router] @Knowledge Resident do you have the same issue');
+  assert.equal(shown({ content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }] }), 'Mykhailo Buialo: [T id=17206924] (mention) [#qa > router]');
+  assert.equal(shown({ author: { id: '1', name: 'Ann: QA (she/her)' } }).match(/Ann: QA/g)?.length, 1);
+});
+
+test('text that says (mention) does not read as the mention mark', () => {
+  const out = attributeMessage(incoming({ metadata: { topic: 'router', mentioned: false }, content: [{ type: 'text', text: '(mention) hi' }] }), 'qa', () => 'T');
+  assert.equal((out.content[0] as { text: string }).text, 'Mykhailo Buialo: [T id=17206924] [#qa > router] (mention) hi');
+});
+
+test('an author whose name has a bracket keeps it in the author field, and has it escaped in the line', () => {
+  const author = { id: '1', name: 'Ann [QA]' };
+  const out = attributeMessage(incoming({ author }), 'qa', () => 'T');
+  assert.deepEqual(out.author, author);
+  assert.equal((out.metadata as { attributionHeader: string }).attributionHeader, 'Ann \\[QA]: [T id=17206924] (mention) [#qa > router] ');
 });
